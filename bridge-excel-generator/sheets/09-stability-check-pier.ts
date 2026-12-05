@@ -21,7 +21,8 @@ import {
 } from '../utils';
 import { getHydraulicsTotalRow } from './04-hydraulics';
 import { computeAffluxChain } from './03-afflux-calculation';
-import { DESIGN_CONSTANTS, STABILITY_ACCEPTANCE } from '../design-engine';
+import { DESIGN_CONSTANTS, skewMomentProjection, STABILITY_ACCEPTANCE } from '../design-engine';
+import { appendDirectionalCurrentReview } from './pier-directional-current';
 
 type CellVal = string | number | { formula: string; result?: number | string };
 
@@ -416,6 +417,7 @@ export async function generateStabilityCheckPierSheet(
   }
 
   const seisFactors = [0.0, 0.0, 0.0, 1.0, 0.0];
+  const skewRow = firstCaseRow + pier.loadCases.length + 3;
   for (let i = 0; i < pier.loadCases.length; i++) {
     const lc = pier.loadCases[i];
     const r = firstCaseRow + i;
@@ -429,7 +431,7 @@ export async function generateStabilityCheckPierSheet(
       lc.buoyancyFactor,
       { formula: `=C${r}*B${L.dead}+D${r}*B${L.live}-G${r}*B${L.buoy}`, result: Number(lc.verticalForce.toFixed(3)) },
       { formula: `=B${L.hydro}+B${L.drag}+E${r}*B${L.wind}+F${r}*B${L.seis}`, result: Number(lc.horizontalForce.toFixed(3)) },
-      { formula: `=I${r}*(B${R.depth}/3)`, result: Number(lc.moment.toFixed(3)) },
+      { formula: `=I${r}*(B${R.depth}/3)*$B$${skewRow + 1}`, result: Number(lc.moment.toFixed(3)) },
       {
         formula:
           `=(B${R.mu}*ABS(H${r})+MIN(0.5*B${R.kp}*B${R.soilGamma}*B${R.pierD}^2*B${R.baseL},` +
@@ -454,8 +456,15 @@ export async function generateStabilityCheckPierSheet(
   setCellValue(ws, row, 1, 'Status is computed live from the FOS formulas above against IRC limits; it is not an engineering approval.');
   ws.getCell(row, 1).font = { italic: true, color: { argb: 'FF9C6500' } };
 
+  const skew = input.skew ?? 0;
+  paramRow(ws, skewRow, 'Bridge skew used by existing stability model', skew, 'degrees');
+  paramRow(ws, skewRow + 1, 'Existing strong-axis moment multiplier', {
+    formula: `=COS(RADIANS(MAX(0,MIN(59.9,B${skewRow}))))^IF(B${skewRow}<30,1,IF(B${skewRow}<45,2,3))`,
+    result: skewMomentProjection(skew).momentFactor,
+  }, '');
+
   // ── D) Water-level reconciliation (unified 2026-10-16: sheet 3 == engine DWL) ──
-  row += 2;
+  row = skewRow + 3;
   setCellValue(ws, row, 1, 'D) RECONCILIATION — B16 DWL used above vs afflux-sheet AFL');
   ws.getCell(row, 1).font = { bold: true, size: 11, color: { argb: 'FF1F496B' } };
   row++;
@@ -467,4 +476,5 @@ export async function generateStabilityCheckPierSheet(
   setCellValue(ws, row, 4, 'Unified 2026-10-16: sheet 3 now uses the engine waterway (spans × spanLength) and the engine blockage areas, so AFL = DWL and this reads 0. A non-zero value flags a future divergence.');
   ws.getCell(row, 4).font = { italic: true, size: 9, color: { argb: 'FF666666' } };
   ws.getCell(row, 4).alignment = { wrapText: true };
+  appendDirectionalCurrentReview(ws, row + 3, input, R);
 }

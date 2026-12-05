@@ -3,6 +3,7 @@ import { Link } from 'wouter';
 import { Loader2, Plus, Trash2, FileText, Layers, FileSpreadsheet, FileCheck, FileOutput, Calculator, Ruler, Building2, FileBarChart, FileJson, Grid3X3, SquareStack, Anchor, HardHat, Truck, Info, Maximize2, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ProjectInput, CrossSectionPoint, CompleteDesignResult } from '../../../bridge-excel-generator/types';
+import type { BearingReviewInput } from '../../../bridge-excel-generator/output-review';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { HydraulicsSheetPreview } from '@/components/HydraulicsSheetPreview';
 import { WorkbookInputTabs } from '@/components/WorkbookInputTabs';
@@ -22,6 +23,60 @@ import { ModelOptimisersPanel } from '@/components/ModelOptimisersPanel';
 import { AstraContextPanel } from '@/components/AstraContextPanel';
 
 type TemplateItem = { id: string; name: string; description: string; input: ProjectInput };
+
+const BEARING_INPUTS: [keyof BearingReviewInput, string, number?, number?][] = [
+  ['widthMm', 'Pad width (mm)', 0.001],
+  ['lengthMm', 'Pad length (mm)', 0.001],
+  ['coverMm', 'Side cover (mm)', 0],
+  ['layerThicknessMm', 'Interior layer thickness (mm)', 0.001],
+  ['interiorLayers', 'Interior layers', 1, 1],
+  ['outerLayerThicknessMm', 'Outer layer thickness (mm)', 0],
+  ['shimThicknessMm', 'Shim thickness (mm)', 0],
+  ['minReactionKn', 'Minimum reaction (kN)', 0],
+  ['maxReactionKn', 'Maximum reaction (kN)', 0.001],
+  ['movementWidthMm', 'Movement along width (mm)'],
+  ['movementLengthMm', 'Movement along length (mm)'],
+  ['rotationWidthRad', 'Rotation along width (rad)'],
+  ['rotationLengthRad', 'Rotation along length (rad)'],
+];
+
+function BearingInputs({ value, onChange }: {
+  value?: BearingReviewInput;
+  onChange: (input?: BearingReviewInput) => void;
+}) {
+  return (
+    <details className="glass-panel p-5 md:p-6">
+      <summary className="cursor-pointer font-semibold text-app-fg">
+        Bearing review {value ? '· Included in exports' : '· Optional'}
+      </summary>
+      <form className="mt-4" onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const bearing = Object.fromEntries(BEARING_INPUTS.map(([key]) => [key, Number(fields.get(key))])) as unknown as BearingReviewInput;
+        if (bearing.coverMm * 2 >= Math.min(bearing.widthMm, bearing.lengthMm) ||
+            bearing.minReactionKn > bearing.maxReactionKn) {
+          toast.error('Check the pad cover and minimum and maximum reactions.');
+          return;
+        }
+        onChange(bearing);
+        toast.success('Bearing data will be used in the project exports.');
+      }}>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+          {BEARING_INPUTS.map(([key, label, min, step]) => (
+            <label key={key} className="block">
+              <span className="text-sm text-app-muted">{label}</span>
+              <input name={key} type="number" min={min} step={step ?? 'any'} defaultValue={value?.[key]} required className="app-field" />
+            </label>
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap gap-3">
+          <button type="submit" className="app-field !w-auto px-4">Use bearing data</button>
+          {value && <button type="button" className="app-field !w-auto px-4" onClick={() => onChange()}>Remove bearing data</button>}
+        </div>
+      </form>
+    </details>
+  );
+}
 
 function cloneInput(input: ProjectInput): ProjectInput {
   return JSON.parse(JSON.stringify(input)) as ProjectInput;
@@ -47,6 +102,7 @@ export function Design() {
   const [templateDetail, setTemplateDetail] = useState<TemplateItem | null>(null);
   const [hydModalOpen, setHydModalOpen] = useState(false);
   const [dxfAcadVersion, setDxfAcadVersion] = useState<'AC1018' | 'AC1021'>('AC1021');
+  const [includeDeckDiscontinuities, setIncludeDeckDiscontinuities] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -322,7 +378,7 @@ export function Design() {
       const endpoint = endpoints[mode];
       const bodyPayload =
         mode === 'dxf'
-          ? { ...draft, acadVersion: dxfAcadVersion }
+          ? { ...draft, acadVersion: dxfAcadVersion, includeDeckDiscontinuities }
           : draft;
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -377,8 +433,8 @@ export function Design() {
       } else {
         toast.error(data.message || 'Optimisation failed');
       }
-    } catch (e: any) {
-      toast.error(`Optimisation error: ${e.message}`);
+    } catch (e: unknown) {
+      toast.error(`Optimisation error: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setLoading(null);
     }
@@ -770,7 +826,18 @@ export function Design() {
                 {inp('HFL (m MSL)', 'hfl')}
                 {inp('Bed Level (m MSL)', 'bedLevel')}
                 {inp('Foundation Level (m MSL)', 'foundationLevel')}
-                {inp('Design Discharge (m³/s)', 'discharge')}
+                {inp('Submitted Design Discharge (m³/s)', 'discharge')}
+                <label className="block">
+                  <span className="text-app-muted text-sm">Empirical Discharge (m³/s), optional</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={draft.empiricalDischarge ?? ''}
+                    onChange={e => set('empiricalDischarge', e.target.value === '' ? undefined : e.target.valueAsNumber)}
+                    className="app-field"
+                  />
+                </label>
                 {inp("Manning's n", 'manningN')}
                 {inp('Bed Slope (1 in X)', 'bedSlope')}
                 {inp("Lacey's Silt Factor", 'laceysSiltFactor')}
@@ -878,6 +945,11 @@ export function Design() {
             </div>
 
             <div className="lg:col-span-12">
+              <BearingInputs key={JSON.stringify([draft.projectName, draft.bearingReview])}
+                value={draft.bearingReview} onChange={(value) => set('bearingReview', value)} />
+            </div>
+
+            <div className="lg:col-span-12">
               {bentoSection('9. Documentation (TechNote / Tech Report)', <>
                 {inp('Issuing authority', 'issuingAuthority', 'text')}
                 {inp('Job / file number', 'jobNumber', 'text')}
@@ -968,6 +1040,11 @@ export function Design() {
                   <option value="AC1018">AC1018 (AutoCAD 2004/2006 compatible)</option>
                 </select>
               </div>
+              <label className="flex items-center gap-2 text-sm text-app-muted">
+                <input type="checkbox" checked={includeDeckDiscontinuities}
+                  onChange={(event) => setIncludeDeckDiscontinuities(event.target.checked)} />
+                Show schematic deck joints at interior supports
+              </label>
                 </section>
 
                 <section className="space-y-3" aria-labelledby="export-interchange-heading">

@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { resolve } from "path";
 import { existsSync } from "fs";
 import express from "express";
@@ -30,7 +30,7 @@ router.use("/reports", (req, res, next) => {
   reportsStatic(req, res, next);
 });
 
-router.get("/reports-list", (_req, res) => {
+export function listReports(_req: Request, res: Response) {
   const projects = [
     { id: "som-river-kherwara",    type: "submersible", title: "SOM River — Kherwara-Jawas-Suveri Road",      river: "Som",      file: "som-river-kherwara.html",       q: 899.93,  hfl: 100.60 },
     { id: "bedach-river-bedla",    type: "submersible", title: "BEDACH River — Syphon Tiraha–Bedla Road",     river: "Bedach",   file: "bedach-river-bedla.html" },
@@ -56,6 +56,8 @@ router.get("/reports-list", (_req, res) => {
     indexUrl:    "/api/reports/",
     projects,
   });
-});
+}
+
+router.get("/reports-list", listReports);
 
 export default router;

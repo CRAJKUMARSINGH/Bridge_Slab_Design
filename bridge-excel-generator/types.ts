@@ -1,3 +1,5 @@
+import type { BearingReviewInput } from './output-review';
+
 /**
  * TYPE DEFINITIONS FOR BRIDGE EXCEL GENERATOR
  * All interfaces matching FINAL_RESULT.xls structure
@@ -25,6 +27,8 @@ export interface ProjectInput {
   totalLength: number;          // meters (calculated)
   bridgeLength?: number;
   bridgeWidth?: number;
+  kerbWidth?: number; // metres per side, symmetric GAD
+  edgeWidth?: number; // metres outboard of each kerb
   skew?: number;
   deckSlabThickness?: number;
   deckSoffitLevel?: number;
@@ -40,6 +44,8 @@ export interface ProjectInput {
   bedLevel: number;             // Average bed level (m MSL)
   foundationLevel: number;      // Foundation level (m MSL)
   discharge: number;            // Design discharge (cumecs)
+  empiricalDischarge?: number;  // independently supplied comparison, m³/s
+  bearingReview?: BearingReviewInput;
   manningN: number;             // Rugosity coefficient (0.033)
   bedSlope: number;             // Bed slope as the 1-in-N denominator (Manning S = 1/N); 1500 ⇒ 1 in 1500
   laceysSiltFactor: number;     // Silt factor (1.5)

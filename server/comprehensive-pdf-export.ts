@@ -24,6 +24,7 @@ import {
 } from './svg-diagrams';
 import { DESIGN_CONSTANTS, STABILITY_ACCEPTANCE } from '../bridge-excel-generator/design-engine';
 import { EXPECTED_SHEET_COUNT } from '../bridge-excel-generator/sheet-contract';
+import { buildOutputReview } from '../bridge-excel-generator/output-review';
 
 // A4 dimensions in mm
 const PAGE_WIDTH = 210;
@@ -75,6 +76,7 @@ type TocSectionId =
   | '42-46'
   | 'ANNEX'
   | 'APPX'
+  | 'REVIEW'
   | 'SUM';
 
 /** Where each contents section actually begins; measured by the pass before the printed one. */
@@ -239,8 +241,24 @@ async function renderComprehensiveDocument(
   if (doc.getNumberOfPages() >= firstAppendixPage) sectionPages['APPX'] = firstAppendixPage;
 
   doc.addPage();
+  const reviewPageNum = doc.getNumberOfPages();
+  sectionPages['REVIEW'] = reviewPageNum;
+  drawTable(doc, 39, [
+    { header: 'Design area', width: 39 },
+    { header: 'Project evidence', width: 58 },
+    { header: 'Review basis', width: 83 },
+  ], buildOutputReview(input).map(({ topic, projectEvidence, reviewAction }) => ({
+    cells: [{ value: topic }, { value: projectEvidence }, { value: reviewAction }],
+  })));
+  const lastReviewPage = doc.getNumberOfPages();
+  doc.addPage();
   const summaryPageNum = doc.getNumberOfPages();
   const finalTotalPages = summaryPageNum;
+  for (let page = reviewPageNum; page <= lastReviewPage; page += 1) {
+    doc.setPage(page);
+    addSheetHeader(doc, 'PROJECT CALCULATION REVIEW', page, finalTotalPages);
+  }
+  doc.setPage(summaryPageNum);
   sectionPages['SUM'] = summaryPageNum;
   addFinalSummary(doc, input, summaryPageNum, finalTotalPages);
 
@@ -537,6 +555,7 @@ function addTableOfContents(
     { id: '42-46', label: 'Sheets 42-46', name: 'ESTIMATION & REPORTS (5 sheets)', placeholder: 122 + shift },
     { id: 'ANNEX', label: 'Annexures', name: 'D-04 to D-07 hydraulic profile, pier FBD, abutment pressure, slab reinforcement', placeholder: 130 + shift },
     { id: 'APPX', label: 'Appendix', name: `Workbook grids — all ${EXPECTED_SHEET_COUNT} tabs, cell by cell`, placeholder: 136 + shift },
+    { id: 'REVIEW', label: 'Review', name: 'PROJECT CALCULATION REVIEW', placeholder: 249 },
     { id: 'SUM', label: 'Summary', name: 'DESIGN SUMMARY — governing values and status', placeholder: 250 },
   ];
 

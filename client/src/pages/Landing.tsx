@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useLocation } from 'wouter';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -9,9 +9,11 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { applyKherwaraDemoSeed } from '@/lib/demo-seed';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { useTheme } from '@/lib/theme-context';
+import { SARASWATI } from '@/components/SaraswatiMascot';
 
 const stagger = {
   show: { transition: { staggerChildren: 0.05, delayChildren: 0.03 } },
@@ -70,6 +72,7 @@ export function Landing() {
     try {
       const ok = await applyKherwaraDemoSeed(true);
       if (ok) setLocation('/estimate');
+      else toast.error('The Kherwara demo could not load. Try again or open Design to start manually.');
     } finally { setDemoBusy(false); }
   };
 
@@ -144,6 +147,11 @@ export function Landing() {
                 </button>
               </div>
             </div>
+            <SARASWATI
+              size="lg"
+              message="Consult the guide before you commit a section."
+              className="mx-auto shrink-0 md:ml-auto"
+            />
           </div>
         </motion.header>
 

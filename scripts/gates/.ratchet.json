@@ -7,14 +7,15 @@
     "gate-chain": 2,
     "gate-tasks": 3,
     "gate-docs": 4,
-    "gate-hygiene": 7,
-    "gate-index": 3,
+    "gate-hygiene": 10,
+    "gate-index": 4,
     "gate-deviations": 7,
     "gate-ratchet": 2,
     "gate-tiers": 3,
     "gate-readme": 1,
     "gate-proven-red": 2,
     "gate-vacuity": 3,
-    "gate-verify": 9
+    "gate-verify": 9,
+    "gate-contracts": 4
   }
 }

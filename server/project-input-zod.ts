@@ -35,7 +35,7 @@ const crossSectionPoint = z.object({
  * Unknown keys are stripped so they cannot pollute ProjectInput.
  * Physical bounds added per audit findings — ASSUMPTION items recorded above.
  */
-export const projectInputBodySchema = z
+const commonInputBodySchema = z
   .object({
     projectName: z.string().max(2000).optional(),
     location: z.string().max(2000).optional(),
@@ -50,6 +50,23 @@ export const projectInputBodySchema = z
     bedLevel: finite('bedLevel').min(LEVEL_M_MIN).max(LEVEL_M_MAX).optional(),
     foundationLevel: finite('foundationLevel').min(LEVEL_M_MIN).max(LEVEL_M_MAX).optional(),
     discharge: finite('discharge').min(0, 'discharge cannot be negative').max(DISCHARGE_MAX, 'discharge exceeds any plausible design flood — check units').optional(),
+    empiricalDischarge: finite('empiricalDischarge').nonnegative().max(DISCHARGE_MAX).optional(),
+    bearingReview: z.object({
+      widthMm: finite('widthMm').positive(),
+      lengthMm: finite('lengthMm').positive(),
+      coverMm: finite('coverMm').nonnegative(),
+      layerThicknessMm: finite('layerThicknessMm').positive(),
+      interiorLayers: z.number().int().positive(),
+      outerLayerThicknessMm: finite('outerLayerThicknessMm').nonnegative(),
+      shimThicknessMm: finite('shimThicknessMm').nonnegative(),
+      minReactionKn: finite('minReactionKn').nonnegative(),
+      maxReactionKn: finite('maxReactionKn').positive(),
+      movementWidthMm: finite('movementWidthMm'),
+      movementLengthMm: finite('movementLengthMm'),
+      rotationWidthRad: finite('rotationWidthRad'),
+      rotationLengthRad: finite('rotationLengthRad'),
+    }).refine((pad) => 2 * pad.coverMm < Math.min(pad.widthMm, pad.lengthMm) &&
+      pad.maxReactionKn >= pad.minReactionKn, 'Bearing cover or reaction range is inconsistent').optional(),
     manningN: finite('manningN').min(MANNING_N_MIN, `manningN must be >= ${MANNING_N_MIN}`).max(MANNING_N_MAX, `manningN must be <= ${MANNING_N_MAX} (dense vegetation / flood plain)`).optional(),
     bedSlope: finite('bedSlope').min(BED_SLOPE_MIN, `bedSlope must be >= ${BED_SLOPE_MIN} (1-in-N format; N=${BED_SLOPE_MIN} is a very steep slope)`).max(BED_SLOPE_MAX, `bedSlope must be <= ${BED_SLOPE_MAX} (1-in-N format; N=${BED_SLOPE_MAX} is near-flat) — check units`).optional(),
     laceysSiltFactor: finite('laceysSiltFactor').min(SILT_FACTOR_MIN).max(SILT_FACTOR_MAX, `laceysSiltFactor must be <= ${SILT_FACTOR_MAX} (coarse gravel)`).optional(),
@@ -101,30 +118,46 @@ export const projectInputBodySchema = z
      */
     projectId: z.number().int().positive().optional(),
   })
-  .strip()
-  .superRefine((v, ctx) => {
-    const add = (path: string, message: string) =>
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
-    // Water-level ordering: a high flood level below the bed is impossible.
-    if (v.hfl !== undefined && v.bedLevel !== undefined && v.hfl <= v.bedLevel)
-      add('hfl', `hfl (${v.hfl} m) must be above bedLevel (${v.bedLevel} m).`);
-    // No DWL/HFL ordering is asserted: this repo defines DWL as HFL + afflux
-    // (narrative-engine.ts, the DWL defined name on sheet 09), which puts it above HFL by any
-    // afflux — 0.6 m to 1.33 m across the shipped templates — while robotic-input.ts clamps DWL
-    // to at most HFL. Which convention governs is the open owner decision (august-due.md §M-2).
-    if (v.foundationLevel !== undefined && v.bedLevel !== undefined && v.foundationLevel > v.bedLevel)
-      add('foundationLevel', `foundationLevel (${v.foundationLevel} m) must be at or below bedLevel (${v.bedLevel} m).`);
-    if (v.deckSoffitLevel !== undefined && v.hfl !== undefined && v.deckSoffitLevel < v.hfl)
-      add('deckSoffitLevel', `deckSoffitLevel (${v.deckSoffitLevel} m) is below hfl (${v.hfl} m) — the deck would be submerged.`);
-    // Span × count must be consistent with the declared total length.
-    if (v.spanLength !== undefined && v.numberOfSpans !== undefined && v.totalLength !== undefined
-        && v.spanLength * v.numberOfSpans > v.totalLength * 1.5)
-      add('spanLength', `spanLength (${v.spanLength} m) x numberOfSpans (${v.numberOfSpans}) = ${(v.spanLength * v.numberOfSpans).toFixed(1)} m exceeds totalLength (${v.totalLength} m) — inconsistent geometry.`);
-    // Lane check against carriageway width (IRC:6-2017 lane width 3.75 m).
-    if (v.carriageWidth !== undefined && v.numberOfLanes !== undefined
-        && v.numberOfLanes * 3.75 > v.carriageWidth * 1.2)
-      add('numberOfLanes', `numberOfLanes (${v.numberOfLanes}) x 3.75 m lane width exceeds carriageWidth (${v.carriageWidth} m).`);
-  });
+  .strip();
+
+function validateInputRelationships(v: z.infer<typeof commonInputBodySchema>, ctx: z.RefinementCtx, drawingReview: boolean) {
+  const add = (path: string, message: string) =>
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+  // Water-level ordering: a high flood level below the bed is impossible.
+  if (v.hfl !== undefined && v.bedLevel !== undefined && v.hfl <= v.bedLevel)
+    add('hfl', `hfl (${v.hfl} m) must be above bedLevel (${v.bedLevel} m).`);
+  // No DWL/HFL ordering is asserted: this repo defines DWL as HFL + afflux
+  // (narrative-engine.ts, the DWL defined name on sheet 09), which puts it above HFL by any
+  // afflux — 0.6 m to 1.33 m across the shipped templates — while robotic-input.ts clamps DWL
+  // to at most HFL. Which convention governs is the open owner decision (august-due.md §M-2).
+  if (v.foundationLevel !== undefined && v.bedLevel !== undefined && v.foundationLevel > v.bedLevel)
+    add('foundationLevel', `foundationLevel (${v.foundationLevel} m) must be at or below bedLevel (${v.bedLevel} m).`);
+  if (!drawingReview && v.deckSoffitLevel !== undefined && v.hfl !== undefined && v.deckSoffitLevel < v.hfl)
+    add('deckSoffitLevel', `deckSoffitLevel (${v.deckSoffitLevel} m) is below hfl (${v.hfl} m) — the deck would be submerged.`);
+  // Span × count must be consistent with the declared total length.
+  if (v.spanLength !== undefined && v.numberOfSpans !== undefined && v.totalLength !== undefined
+      && v.spanLength * v.numberOfSpans > v.totalLength * 1.5)
+    add('spanLength', `spanLength (${v.spanLength} m) x numberOfSpans (${v.numberOfSpans}) = ${(v.spanLength * v.numberOfSpans).toFixed(1)} m exceeds totalLength (${v.totalLength} m) — inconsistent geometry.`);
+  // Lane check against carriageway width (IRC:6-2017 lane width 3.75 m).
+  if (v.carriageWidth !== undefined && v.numberOfLanes !== undefined
+      && v.numberOfLanes * 3.75 > v.carriageWidth * 1.2)
+    add('numberOfLanes', `numberOfLanes (${v.numberOfLanes}) x 3.75 m lane width exceeds carriageWidth (${v.carriageWidth} m).`);
+}
+
+export const projectInputBodySchema = commonInputBodySchema
+  .superRefine((input, ctx) => validateInputRelationships(input, ctx, false));
+
+export const dxfInputBodySchema = commonInputBodySchema.extend({
+  bridgeWidth: finite('bridgeWidth').positive().optional(),
+  kerbWidth: finite('kerbWidth').positive().optional(),
+  edgeWidth: finite('edgeWidth').nonnegative().optional(),
+  hydraulics: z.object({
+    hfl: finite('hydraulics.hfl').optional(),
+    designWaterLevel: finite('hydraulics.designWaterLevel').optional(),
+    soffitLevel: finite('hydraulics.soffitLevel').optional(),
+    requiredFreeboardAboveHfl: finite('hydraulics.requiredFreeboardAboveHfl').nonnegative().optional(),
+  }).optional(),
+}).superRefine((input, ctx) => validateInputRelationships(input, ctx, true));
 
 export type ProjectInputBodyParsed = z.infer<typeof projectInputBodySchema>;
 

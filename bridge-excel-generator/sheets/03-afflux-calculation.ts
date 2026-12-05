@@ -12,6 +12,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { dischargeReview } from '../output-review';
 import { ProjectInput } from '../types';
 import { setColumnWidths, setCellFormula, setCellValue, mergeCells } from '../utils';
 import { computeCrossSectionHydraulics, getHydraulicsTotalRow } from './04-hydraulics';
@@ -604,6 +605,12 @@ export async function generateAffluxCalculationSheet(
   row++;
   
   setCellValue(ws, row, 1, '** Needs Rational Evaluation w.r.t. afflux.');
+  for (const [index, [label, value, basis]] of dischargeReview(input, hyd.discharge).entries()) {
+    setCellValue(ws, row + 2 + index, 1, label);
+    setCellValue(ws, row + 2 + index, 3, index === 0 ? { formula: '=C14', result: hyd.discharge } :
+      index === 2 ? { formula: '=C31', result: input.discharge } : value);
+    setCellValue(ws, row + 2 + index, 4, basis);
+  }
   
   console.log('✓ Sheet 3: afflux calculation complete (88 rows with formulas)');
 }

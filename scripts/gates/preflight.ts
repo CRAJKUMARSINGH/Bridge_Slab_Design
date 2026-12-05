@@ -27,6 +27,7 @@
 //              narrative one.
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { dirname, posix } from "node:path";
 import { builtinModules } from "node:module";
 import { execFileSync } from "node:child_process";
 import { json, gateFiles, gateName, pendingFor, declaredEmpty, tierOf, walk, type TierMap } from "./_lib";
@@ -82,13 +83,19 @@ async function p01() {
     for (const m of txt.matchAll(PATH_TOKEN)) {
       const p = m[1];
       if (p.startsWith("http") || p.includes("*")) continue;
-      if (existsSync(p) || planned.has(p)) continue;
+      const relativeToDocument = posix.join(dirname(f).replaceAll("\\", "/"), p);
+      if (existsSync(p) || planned.has(p) ||
+          (!p.startsWith("/") && (existsSync(relativeToDocument) || planned.has(relativeToDocument)))) continue;
       if (ex.hit(f)) exempt.push(`${f} -> ${p}`);
       else bad.push(`${f} -> ${p}`);
     }
   }
   advise("P-01", exempt);
-  add("P-01", bad.length === 0 && ex.broken.length === 0, [...bad, ...ex.broken].slice(0, 20).join("\n    "));
+  const unresolved = [...new Set(bad)];
+  add("P-01", unresolved.length === 0 && ex.broken.length === 0, [
+    `${unresolved.length} unresolved document references`,
+    ...[...unresolved, ...ex.broken].slice(0, 20),
+  ].join("\n    "));
 }
 
 // ── P-02  every `npm run X` / `pnpm run X` target exists
@@ -290,6 +297,7 @@ async function p12() {
     "P-12",
     unexempt.length === 0 && (present.length === 0 || canonical.length > 0) && ex.broken.length === 0,
     [
+      ...unexempt.map((p) => `competing plan outside the archive: ${p}`),
       present.length && !canonical.length
         ? `plan files present without a CANONICAL.md declaration: ${present.join(", ")}`
         : "",

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateHTMLDesignReport } from '../../server/design-report.ts';
+import { buildOutputReview } from '../../bridge-excel-generator/output-review.ts';
 
 /**
  * Complete valid input matching the full ProjectInputSchema contract.
@@ -53,6 +54,14 @@ const VALID_INPUT = {
 };
 
 describe('Narrative & HTML Report Integrity', () => {
+  it('selects bridge-specific review items without borrowing archived values', () => {
+    const high = buildOutputReview({ ...VALID_INPUT, bridgeType: 'high-level' });
+    const low = buildOutputReview({ ...VALID_INPUT, bridgeType: 'submersible', skew: 30 });
+    assert.ok(high.some((row) => row.topic === 'Elastomeric bearings'));
+    assert.ok(low.some((row) => row.topic === 'Skew and deck anchorage' && row.projectEvidence.includes('30.00')));
+    assert.match(high[0].projectEvidence, /Manning discharge Unavailable/);
+  });
+
   it('renders design report and checks structural completeness', async () => {
     const html = await generateHTMLDesignReport(VALID_INPUT);
     
@@ -62,6 +71,9 @@ describe('Narrative & HTML Report Integrity', () => {
 
     // N-002: Metadata validation
     assert.ok(html.includes('HTML Report Integrity Test Bridge'));
+    assert.ok(html.includes('Project checks informed by archived designs'));
+    assert.ok(html.includes('Current project evidence'));
+    assert.ok(html.includes('Parasram reference'));
     
     // N-005: Absence of placeholders
     assert.equal(html.includes('[TODO]'), false, 'Should not contain [TODO] placeholders');

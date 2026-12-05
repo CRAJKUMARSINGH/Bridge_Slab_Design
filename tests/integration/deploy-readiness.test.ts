@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -12,30 +13,26 @@ function nodeMajor(raw: string): string | null {
   return m ? m[1] : null;
 }
 
-describe('Deployment Configuration Readiness (Vercel is the only live lane)', () => {
+describe('Deployment Configuration Readiness', () => {
   it('DEP-001: vercel.json exists and has valid rewrites', () => {
     const config = JSON.parse(readFileSync(atRoot('vercel.json'), 'utf-8'));
     assert.ok(config.rewrites, 'Should declare routes rewrites');
     assert.ok(config.rewrites.some((r: any) => r.source === '/api/(.*)'), 'Must map API endpoints');
   });
 
-  /**
-   * DUE-6 (§N-1) archived netlify.toml: it pointed `/api/*` at a function entry that was
-   * never written and ran npm, which the root `preinstall` refuses. This lane keeps that
-   * decision honest — the file must stay out of the root, and its quarantine folder must
-   * still explain itself.
-   */
-  it('DEP-002: netlify.toml stays quarantined in archive/, not at the repo root', () => {
-    assert.equal(
-      existsSync(atRoot('netlify.toml')),
-      false,
-      'netlify.toml must not return to the root before the Netlify function entry exists',
-    );
+  it('DEP-002: Netlify resolves assets, SPA routes and the Express API', () => {
     const archiveDir = atRoot('archive/20261005-netlify-config-without-function-entry');
-    assert.equal(existsSync(resolve(archiveDir, 'netlify.toml')), true, 'archived config must be kept, not deleted');
-    const readme = readFileSync(resolve(archiveDir, 'README.md'), 'utf-8');
-    assert.match(readme, /build:netlify/, 'quarantine note must name the missing build script');
-    assert.match(readme, /netlify\/functions/, 'quarantine note must name the missing function entry');
+    assert.ok(existsSync(resolve(archiveDir, 'netlify.toml')));
+    const config = readFileSync(atRoot('netlify.toml'), 'utf-8');
+    const pkg = JSON.parse(readFileSync(atRoot('package.json'), 'utf-8'));
+    assert.match(config, /command\s*=\s*"pnpm run build:netlify"/);
+    assert.match(pkg.scripts['build:netlify'], /build:client/);
+    assert.equal(nodeMajor(config.match(/NODE_VERSION\s*=\s*"[^"]+"/)?.[0] ?? ''), nodeMajor(readFileSync(atRoot('.nvmrc'), 'utf-8')));
+    assert.match(config, /from\s*=\s*"\/api\/\*"\s+to\s*=\s*"\/\.netlify\/functions\/api\/:splat"/);
+    assert.match(config, /from\s*=\s*"\/suite\/assets\/\*"\s+to\s*=\s*"\/assets\/:splat"[\s\S]*from\s*=\s*"\/suite\/\*"\s+to\s*=\s*"\/index\.html"/);
+    assert.match(readFileSync(atRoot('netlify/functions/api.ts'), 'utf-8'), /app-factory/);
+    assert.ok(pkg.dependencies['serverless-http']);
+    assert.match(config, /included_files\s*=\s*\["design-reports\/\*\*"/);
   });
 
   /** A rewrite to a non-existent serverless entry is the exact defect that archived Netlify. */
@@ -67,5 +64,26 @@ describe('Deployment Configuration Readiness (Vercel is the only live lane)', ()
     assert.ok(nvmrcMajor, `.nvmrc must name a node major (found: ${nvmrc})`);
     assert.equal(ciMajor, nvmrcMajor, 'CI setup-node must match .nvmrc');
     assert.equal(dockerMajor, nvmrcMajor, 'Dockerfile base image must match .nvmrc');
+  });
+
+  it('serves all reports advertised by the catalogue and their shared assets', async () => {
+    const { default: request } = await import('supertest');
+    const { createApp } = await import('../../server/app-factory');
+    const app = createApp();
+    const { body } = await request(app).get('/api/reports-list').expect(200);
+    assert.ok(body.projects.length > 0);
+    assert.equal(body.total, body.projects.length);
+    await request(app).get(body.indexUrl).expect(200).expect('Content-Type', /html/);
+    for (const { file } of body.projects) {
+      await request(app).get(`${body.indexUrl}${file}`).expect(200).expect('Content-Type', /html/);
+    }
+    await request(app).get(`${body.indexUrl}_shared.css`).expect(200).expect('Content-Type', /css/);
+    const docs = await request(app).get(`${body.indexUrl}api-docs.html`).expect(200);
+    const policy = docs.headers['content-security-policy'];
+    const handler = createHash('sha256').update("tryIt('/api/healthz','res-healthz')").digest('base64');
+    assert.match(policy, /script-src-attr 'unsafe-hashes'/);
+    assert.ok(policy.includes(`'sha256-${handler}'`));
+    assert.doesNotMatch(policy, /script-src[^;]*'unsafe-inline'/);
+    await request(app).get(`${body.indexUrl}missing-report.html`).expect(404);
   });
 });

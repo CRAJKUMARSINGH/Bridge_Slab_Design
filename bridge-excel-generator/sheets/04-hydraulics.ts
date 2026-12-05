@@ -5,6 +5,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { dischargeReview } from '../output-review';
 import { ProjectInput } from '../types';
 import { setColumnWidths, setCellValue, setCellFormula, addTableHeader, mergeCells } from '../utils';
 
@@ -209,6 +210,11 @@ export async function generateHydraulicsSheet(
   setCellValue(ws, row, 1, '** Needs Rational Evaluation w.r.t. afflux.');
   row++;
   setCellValue(ws, row, 1, '** Average of GL for points lying below HFL.');
+  for (const [index, [label, value, basis]] of dischargeReview(input, hyd.discharge).entries()) {
+    setCellValue(ws, row + 2 + index, 1, label);
+    setCellValue(ws, row + 2 + index, 3, index === 0 ? { formula: `=C${qRow}`, result: hyd.discharge } : value);
+    setCellValue(ws, row + 2 + index, 4, basis);
+  }
   
   console.log('✓ Sheet 4: HYDRAULICS complete (49 rows with formulas)');
 }

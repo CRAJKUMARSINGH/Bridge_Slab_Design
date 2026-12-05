@@ -7,12 +7,12 @@
  * Views: Elevation (side) + Plan (top) + Cross-Section
  * Supports: Submersible and High-Level slab bridges.
  *
- * DXF version: AC1021 (R2010) or AC1018 (R2007) — configurable.
+ * DXF version: AC1021 (R2007) or AC1018 (R2004) — configurable.
  * Reference: Bridge_GAD_Yogendra_Borse-main/generate_bridge_demo.py patterns.
  */
 
 import type { EnhancedProjectInput } from '../bridge-excel-generator/types';
-import { deckSlabThicknessOf } from '../bridge-excel-generator/input-contract';
+import { resolveDrawingBasis } from './dxf-basis';
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -22,6 +22,8 @@ export type DxfCompatibilityProfile = {
   units: 'm' | 'mm';
   includeXSection: boolean;
   includeTitleBlock: boolean;
+  /** Mark discontinuous spans at interior supports for schematic elevation. */
+  includeDeckDiscontinuities?: boolean;
 };
 
 const DEFAULT_PROFILE: DxfCompatibilityProfile = {
@@ -35,6 +37,8 @@ const DEFAULT_PROFILE: DxfCompatibilityProfile = {
 // ── Handle Registry ───────────────────────────────────────────────────────────
 
 class HandleRegistry {
+  constructor(readonly unitsPerMetre: number) {}
+  coordinate(m: number): string { return dN(m * this.unitsPerMetre); }
   private next = 0x100;
   next_handle(): string {
     return (this.next++).toString(16).toUpperCase();
@@ -44,7 +48,7 @@ class HandleRegistry {
 // ── DXF Number Formatting ─────────────────────────────────────────────────────
 
 function dN(v: number): string {
-  if (!Number.isFinite(v)) return '0.0';
+  if (!Number.isFinite(v)) throw new RangeError('Non-finite drawing coordinate');
   return Number(v.toFixed(6)).toString();
 }
 
@@ -104,6 +108,7 @@ interface LayerDef {
 const LAYERS: LayerDef[] = [
   { name: '0',           color: ACI.WHITE,      linetype: 'CONTINUOUS', lineweight: 25,  description: 'Default' },
   { name: 'S-DECK',      color: ACI.CYAN,       linetype: 'CONTINUOUS', lineweight: 50,  description: 'Deck slab outline' },
+  { name: 'S-DECK-JOINT', color: ACI.RED, linetype: 'CONTINUOUS', lineweight: 35, description: 'Superstructure discontinuity in elevation' },
   { name: 'S-PIER',      color: ACI.GREEN,      linetype: 'CONTINUOUS', lineweight: 50,  description: 'Pier body' },
   { name: 'S-ABUT',      color: ACI.BLUE,       linetype: 'CONTINUOUS', lineweight: 50,  description: 'Abutments' },
   { name: 'S-FNDTN',     color: ACI.YELLOW,     linetype: 'HIDDEN',    lineweight: 35,  description: 'Foundation/footing' },
@@ -116,6 +121,8 @@ const LAYERS: LayerDef[] = [
   { name: 'A-TITLE',     color: ACI.WHITE,      linetype: 'CONTINUOUS', lineweight: 25,  description: 'Title block' },
   { name: 'G-NGL',       color: ACI.BROWN,      linetype: 'DASHED',    lineweight: 25,  description: 'Natural Ground Level' },
   { name: 'G-HFL',       color: ACI.LIGHT_BLUE, linetype: 'DASHED',    lineweight: 25,  description: 'High Flood Level' },
+  { name: 'G-DWL',       color: ACI.CYAN,      linetype: 'DASHED',    lineweight: 25,  description: 'Project design water level' },
+  { name: 'G-FLOOD-AFFLUX', color: ACI.RED,    linetype: 'DASHED',    lineweight: 25,  description: 'Calculated flood level with afflux' },
   { name: 'G-BED',       color: ACI.DARK_BROWN, linetype: 'CONTINUOUS', lineweight: 25, description: 'Bed level' },
   { name: 'H-CONC',      color: ACI.HATCH_GRAY, linetype: 'CONTINUOUS', lineweight: 15,  description: 'Concrete hatch' },
   { name: 'H-EARTH',     color: ACI.EARTH,      linetype: 'CONTINUOUS', lineweight: 15,  description: 'Earth fill hatch' },
@@ -131,8 +138,8 @@ export function generateBridgeDXF(
   profile: Partial<DxfCompatibilityProfile> = {},
 ): string {
   const cfg: DxfCompatibilityProfile = { ...DEFAULT_PROFILE, ...profile };
-  const H = new HandleRegistry();
-  const S_SCALE = cfg.units === 'mm' ? 1000 : 1;
+  const unitsPerMetre = cfg.units === 'mm' ? 1000 : 1;
+  const H = new HandleRegistry(unitsPerMetre);
 
   // ── Extract Design Variables ──────────────────────────────────────────────
   const {
@@ -143,59 +150,50 @@ export function generateBridgeDXF(
     crossSectionData = [],
   } = input;
 
-  // Scale all geometry variables up front
-  const L = _L * S_SCALE;
-  const S = _S * S_SCALE;
-  const cW = _cW * S_SCALE;
-  const hfl = _hfl * S_SCALE;
-  const bed = _bed * S_SCALE;
-  const agl = _agl * S_SCALE;
-  const rtl = (input.rtl ?? _agl + 4) * S_SCALE;
-  const foundationLevel = (input.foundationLevel ?? _agl - 4) * S_SCALE;
-  const deckThk = (deckSlabThicknessOf(input)) * S_SCALE;
-  const soffitLevel = (input.hydraulics?.soffitLevel ?? (_L * S_SCALE - deckThk / S_SCALE)) * S_SCALE; // Scaled
+  // Keep geometry in metres; convert at the DXF boundary.
+  const basis = resolveDrawingBasis(input);
+  const { length: L, width: cW, hfl, kerb: kerbW, edge, coat: wearingCoat,
+    thickness: deckThk, top: slabTop, soffit: soffitLevel } = basis;
+  const S = _S;
+  const bed = _bed;
+  const rtl = (input.rtl ?? _agl + 4);
+  const foundationLevel = (input.foundationLevel ?? _bed - 4);
+
 
   const skewRad = (skew * Math.PI) / 180;
   const tanSkew = Math.tan(skewRad);
   const shiftFull = cW * tanSkew;
 
   // Pier dimensions from design results or inputs
-  const pierW = (input.pier?.geometry.width ?? input.pierWidth ?? 1.2) * S_SCALE;
-  const pierL = (input.pier?.geometry.length ?? input.pierLength ?? 3.6) * S_SCALE;
-  const pierD = (input.pier?.geometry.depth ?? input.pierDepth ?? 3.0) * S_SCALE;
-  const pierCapW = (input.pier?.pierCap.width ?? (input.pierWidth ?? 1.2) + 0.6) * S_SCALE;
-  const pierCapT = (input.pier?.pierCap.thickness ?? 0.8) * S_SCALE;
-  const pierBaseW = (input.pier?.footing.width ?? input.pierBaseWidth ?? 3.0) * S_SCALE;
-  const pierBaseL = (input.pier?.footing.length ?? input.pierBaseLength ?? 5.0) * S_SCALE;
-  const pierBaseT = (input.pier?.footing.thickness ?? 1.0) * S_SCALE;
+  const pierW = (input.pier?.geometry.width ?? input.pierWidth ?? 1.2);
+  const pierL = (input.pier?.geometry.length ?? input.pierLength ?? 3.6);
+  const pierCapW = (input.pier?.pierCap.width ?? (input.pierWidth ?? 1.2) + 0.6);
+  const pierCapT = (input.pier?.pierCap.thickness ?? 0.8);
+  const pierBaseW = (input.pier?.footing.width ?? input.pierBaseWidth ?? 3.0);
+  const pierBaseL = (input.pier?.footing.length ?? input.pierBaseLength ?? 5.0);
+  const pierBaseT = (input.pier?.footing.thickness ?? 1.0);
 
   // Abutment dimensions
-  const abtH = (input.abutmentType1?.geometry.height ?? input.abutmentHeight ?? 4.0) * S_SCALE;
-  const abtW = (input.abutmentType1?.geometry.width ?? input.abutmentWidth ?? 1.5) * S_SCALE;
-  const abtBaseW = (input.abutmentType1?.geometry.baseWidth ?? (input.abutmentWidth ?? 1.5) + 1.5) * S_SCALE;
-  const dirtWallH = (input.abutmentType1?.geometry.dirtWallHeight ?? input.dirtWallHeight ?? 0.6) * S_SCALE;
+  const abtH = (input.abutmentType1?.geometry.height ?? input.abutmentHeight ?? 4.0);
+  const abtW = (input.abutmentType1?.geometry.width ?? input.abutmentWidth ?? 1.5);
+  const abtBaseW = (input.abutmentC1?.geometry.baseWidth ?? input.abutmentType1?.geometry.baseWidth ?? (input.abutmentWidth ?? 1.5) + 1.5);
+  const dirtWallH = (input.abutmentType1?.geometry.dirtWallHeight ?? input.dirtWallHeight ?? 0.6);
 
   // High-level vs submersible detection
   const isHighLevel = (input.bridgeType === 'high-level');
-  /** Policy freeboard (above HFL) */
-  const freeboardAboveHfl = (input.hydraulics?.freeboardAboveHfl ?? 1.2) * S_SCALE;
-  /** Vertical clearance above DWL (HFL + afflux) */
-  const freeboardAboveDwl = (input.hydraulics?.freeboard ?? (soffitLevel / S_SCALE - hfl / S_SCALE)) * S_SCALE;
 
-  // Kerb dimensions
-  const kerbW = 0.45 * S_SCALE;
-  const kerbH = 0.225 * S_SCALE;
-  const wearingCoat = 0.075 * S_SCALE;
+  const kerbH = 0.225;
+
   
   // Scour and Foundation Parity
-  const designScourLevel = (input.hydraulics?.designScourDepth ? _bed - input.hydraulics.designScourDepth : (_bed - 2.0)) * S_SCALE;
-  const actualFoundationLevel = (input.foundationLevel ?? (_bed - 4.0)) * S_SCALE;
-  const actualBedLevel = _bed * S_SCALE;
+  const designScourLevel = _bed - (input.hydraulics?.designScourDepth ?? 2);
+  const actualFoundationLevel = (input.foundationLevel ?? (_bed - 4.0));
+  const actualBedLevel = _bed;
 
   // Standard offsets for views
-  const EV_Y = 20 * S_SCALE; 
-  const PV_Y = -10 * S_SCALE;
-  const XS_Y = (hfl / S_SCALE + 10) * S_SCALE; 
+  const EV_Y = 20;
+  const PV_Y = -10;
+  const XS_Y = hfl + 10;
 
   // ── Assemble DXF ─────────────────────────────────────────────────────────
   let dxf = '';
@@ -204,10 +202,10 @@ export function generateBridgeDXF(
   dxf += '  0\nSECTION\n  2\nHEADER\n';
   dxf += headerVar('$ACADVER', '1', cfg.acadVersion);
   dxf += headerVar('$INSUNITS', '70', cfg.units === 'mm' ? '4' : '6'); // 4=mm, 6=metres
-  dxf += headerPt('$EXTMIN', -30 * S_SCALE, -80 * S_SCALE, 0);
-  dxf += headerPt('$EXTMAX', L + 50 * S_SCALE, cW + 100 * S_SCALE, 0);
-  dxf += headerVar('$LTSCALE', '40', (1.0 * S_SCALE).toString());
-  dxf += headerVar('$DIMSCALE', '40', (1.0 * S_SCALE).toString());
+  dxf += headerPt('$EXTMIN', -30 * unitsPerMetre, -80 * unitsPerMetre, 0);
+  dxf += headerPt('$EXTMAX', (L + 50) * unitsPerMetre, Math.max(cW + 100, rtl + EV_Y + 20, XS_Y + 10) * unitsPerMetre, 0);
+  dxf += headerVar('$LTSCALE', '40', (1.0 * unitsPerMetre).toString());
+  dxf += headerVar('$DIMSCALE', '40', (1.0 * unitsPerMetre).toString());
   dxf += headerVar('$CLAYER', '1', '0');
   dxf += headerVar('$TEXTSTYLE', '7', 'STANDARD');
   dxf += '  0\nENDSEC\n';
@@ -219,8 +217,8 @@ export function generateBridgeDXF(
   dxf += `  0\nTABLE\n  2\nVPORT\n  5\n${H.next_handle()}\n 70\n1\n`;
   dxf += `  0\nVPORT\n  5\n${H.next_handle()}\n  2\n*ACTIVE\n 70\n0\n`;
   dxf += ' 10\n0\n 20\n0\n 11\n1\n 21\n1\n';
-  dxf += ` 12\n${dN(L / 2)}\n 22\n${dN(cW / 2)}\n`;
-  dxf += ` 40\n${dN(Math.max(L, cW) * 1.5)}\n 41\n1.6\n`;
+  dxf += ` 12\n${H.coordinate(L / 2)}\n 22\n${H.coordinate(cW / 2)}\n`;
+  dxf += ` 40\n${H.coordinate(Math.max(L, cW) * 1.5)}\n 41\n1.6\n`;
   dxf += '  0\nENDTAB\n';
 
   // 2b. LTYPE table
@@ -288,44 +286,44 @@ export function generateBridgeDXF(
 
   // ── Deck slab in elevation ──
   dxf += ePoly(H, [
-    [0, EV_Y + rtl],
-    [L, EV_Y + rtl],
-    [L, EV_Y + rtl - deckThk],
-    [0, EV_Y + rtl - deckThk],
+    [0, EV_Y + slabTop],
+    [L, EV_Y + slabTop],
+    [L, EV_Y + soffitLevel],
+    [0, EV_Y + soffitLevel],
   ], 'S-DECK', true);
 
   // ── Wearing coat on top of deck ──
   dxf += ePoly(H, [
-    [0, EV_Y + rtl + wearingCoat],
-    [L, EV_Y + rtl + wearingCoat],
-    [L, EV_Y + rtl],
     [0, EV_Y + rtl],
+    [L, EV_Y + rtl],
+    [L, EV_Y + slabTop],
+    [0, EV_Y + slabTop],
   ], 'S-KERB', true);
 
   // Hatch the deck slab (concrete)
   if (cfg.includeHatch) {
     dxf += eHatch(H, [
-      [0, EV_Y + rtl],
-      [L, EV_Y + rtl],
-      [L, EV_Y + rtl - deckThk],
-      [0, EV_Y + rtl - deckThk],
+      [0, EV_Y + slabTop],
+      [L, EV_Y + slabTop],
+      [L, EV_Y + soffitLevel],
+      [0, EV_Y + soffitLevel],
     ], 'H-CONC', 'ANSI31', 0.05);
   }
 
   // ── Abutments (Elevation) ──
   const drawAbutmentElev = (xStart: number, isLeft: boolean) => {
-    const abTop = EV_Y + rtl;
+    const abTop = EV_Y + soffitLevel - 0.05;
     const abBot = EV_Y + actualFoundationLevel;
     const stemW = abtW;
     const baseW2 = abtBaseW;
-    const baseT = 1.0 * S_SCALE;
+    const baseT = 1.0;
 
     // Check if C1 (Cantilever) or Type 1
     const isC1 = (input.abutmentC1 !== undefined);
     
     if (isC1) {
       // C1 Cantilever Profile
-      const heelL = (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) * 0.6 * S_SCALE;
+      const heelL = (abtBaseW - abtW) * 0.6;
       const toeL = (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) - heelL - abtW;
       
       const stemX = isLeft ? xStart : xStart; // Simplified for now
@@ -339,7 +337,7 @@ export function generateBridgeDXF(
       ], 'S-ABUT', true);
 
       // Footing (Heel + Toe)
-      const fBaseX = isLeft ? xStart - toeL : xStart - heelL;
+      const fBaseX = isLeft ? xStart - heelL : xStart - toeL;
       dxf += ePoly(H, [
         [fBaseX, abBot + baseT],
         [fBaseX + abtBaseW, abBot + baseT],
@@ -367,9 +365,9 @@ export function generateBridgeDXF(
     // Hatch footing
     if (cfg.includeHatch) {
       if (isC1) {
-        const heelL = (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) * 0.6 * S_SCALE;
+        const heelL = (abtBaseW - abtW) * 0.6;
         const toeL = (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) - heelL - abtW;
-        const fBaseX = isLeft ? xStart - toeL : xStart - heelL;
+        const fBaseX = isLeft ? xStart - heelL : xStart - toeL;
         dxf += eHatch(H, [
           [fBaseX, abBot + baseT],
           [fBaseX + abtBaseW, abBot + baseT],
@@ -402,10 +400,10 @@ export function generateBridgeDXF(
     const bpH = 0.05;
     const bpX = isLeft ? xStart + stemW - bpW - 0.1 : xStart + 0.1;
     dxf += ePoly(H, [
-      [bpX, abTop - deckThk],
-      [bpX + bpW, abTop - deckThk],
-      [bpX + bpW, abTop - deckThk - bpH],
-      [bpX, abTop - deckThk - bpH],
+      [bpX, abTop + bpH],
+      [bpX + bpW, abTop + bpH],
+      [bpX + bpW, abTop],
+      [bpX, abTop],
     ], 'S-BEARING', true);
 
     // Label
@@ -413,12 +411,12 @@ export function generateBridgeDXF(
     dxf += eText(H, cx, (abTop + abBot) / 2, isLeft ? 'ABT-L' : 'ABT-R', 0.4, 'A-TEXT');
   };
 
-    drawAbutmentElev(-abtW, true);
-    drawAbutmentElev(L, false);
+    drawAbutmentElev(-abtW / 2, true);
+    drawAbutmentElev(L - abtW / 2, false);
 
     // ── Approach Slabs (Elevation) ──
-    const apSlabL = 3.5 * S_SCALE;
-    const apSlabT = 0.3 * S_SCALE;
+    const apSlabL = 3.5;
+    const apSlabT = 0.3;
     // Left
     dxf += ePoly(H, [
       [-apSlabL, EV_Y + rtl],
@@ -437,7 +435,10 @@ export function generateBridgeDXF(
   // ── Piers (Elevation with Cap) ──
   for (let i = 1; i <= nP; i++) {
     const px = i * S;
-    const pierTop = EV_Y + rtl - deckThk;
+    if (cfg.includeDeckDiscontinuities && px > 0 && px < L) {
+      dxf += eLine(H, px, EV_Y + soffitLevel, px, EV_Y + slabTop, 'S-DECK-JOINT');
+    }
+    const pierTop = EV_Y + soffitLevel - 0.05;
     const pierBot = EV_Y + foundationLevel;
 
     // Pier cap
@@ -449,7 +450,7 @@ export function generateBridgeDXF(
       [px - capHalfW, pierTop - pierCapT],
     ], 'S-PIERCAP', true);
 
-    // Pier body (rectangular, no batter for slab bridges)
+    // Pier body (rectangular, no batter in this schematic)
     const bodyTop = pierTop - pierCapT;
     const halfW = pierW / 2;
     dxf += ePoly(H, [
@@ -501,22 +502,37 @@ export function generateBridgeDXF(
   // ── Water levels (Elevation) ──
   // HFL
   dxf += eLine(H, -abtW - 5, EV_Y + hfl, L + abtW + 5, EV_Y + hfl, 'G-HFL', 'DASHED');
-  dxf += eText(H, L + abtW + 6, EV_Y + hfl, `HFL ${hfl.toFixed(3)}`, 0.3, 'G-HFL');
+  dxf += eText(H, L + abtW + 6, EV_Y + hfl, `HFL ${hfl.toFixed(3)} m`, 0.3, 'G-HFL');
+
+  dxf += eLine(H, 0, EV_Y + basis.dwl, L, EV_Y + basis.dwl, 'G-DWL', 'DASHED');
+  const floodLevel = basis.floodWithAfflux;
+  if (floodLevel !== undefined) {
+    dxf += eLine(H, 0, EV_Y + floodLevel, L, EV_Y + floodLevel, 'G-FLOOD-AFFLUX', 'DASHED');
+    dxf += eText(H, L / 2, PV_Y - 22, `FLOOD WITH AFFLUX RL ${floodLevel.toFixed(3)} m | SOFFIT CLEARANCE ${(soffitLevel - floodLevel).toFixed(3)} m`, 0.35, 'G-FLOOD-AFFLUX');
+  }
+  if (basis.affluxReviewNote) dxf += eText(H, L / 2, PV_Y - 22, basis.affluxReviewNote, 0.35, 'A-TEXT');
+  dxf += eText(H, L / 2, PV_Y - 18, `SOFFIT RL ${soffitLevel.toFixed(3)} | HFL ${hfl.toFixed(3)} | DWL ${basis.dwl.toFixed(3)} m`, 0.35, 'A-TEXT');
+  dxf += eText(H, L / 2, PV_Y - 19, `ACHIEVED: SOFFIT - HFL ${basis.aboveHfl.toFixed(3)} m | SOFFIT - DWL ${basis.aboveDwl.toFixed(3)} m`, 0.35, 'A-TEXT');
+  if (basis.dwlNote) dxf += eText(H, L / 2, PV_Y - 20, basis.dwlNote, 0.35, 'A-TEXT');
+  const floodAboveSoffit = floodLevel !== undefined && floodLevel > soffitLevel;
+  if (isHighLevel && (basis.aboveHfl < (basis.required ?? 0) || basis.aboveDwl < 0 || floodAboveSoffit)) {
+    dxf += eText(H, L / 2, PV_Y - 21, 'HOLD: HIGH-LEVEL CLEARANCE NOT ACHIEVED', 0.4, 'A-TEXT');
+  }
 
   // Bed Level
   dxf += eLine(H, -abtW - 5, EV_Y + actualBedLevel, L + abtW + 5, EV_Y + actualBedLevel, 'G-BED');
-  dxf += eText(H, L + abtW + 6, EV_Y + actualBedLevel, `BL ${actualBedLevel.toFixed(3)}`, 0.3 * S_SCALE, 'G-BED');
+  dxf += eText(H, L + abtW + 6, EV_Y + actualBedLevel, `BL ${actualBedLevel.toFixed(3)}`, 0.3, 'G-BED');
 
   // Design Scour Level
   dxf += eLine(H, -abtW - 10, EV_Y + designScourLevel, L + abtW + 10, EV_Y + designScourLevel, 'G-BED', 'DASHED');
-  dxf += eText(H, L + abtW + 11, EV_Y + designScourLevel, `DESIGN SCOUR LEVEL ${(_L - (input.hydraulics?.designScourDepth ?? 0)).toFixed(3)}`, 0.25 * S_SCALE, 'G-BED');
+  dxf += eText(H, L + abtW + 11, EV_Y + designScourLevel, `DESIGN SCOUR LEVEL ${designScourLevel.toFixed(3)}`, 0.25, 'G-BED');
 
   // Foundation Level
   dxf += eLine(H, -abtW - 5, EV_Y + actualFoundationLevel, L + abtW + 5, EV_Y + actualFoundationLevel, 'S-FNDTN', 'HIDDEN');
-  dxf += eText(H, L + abtW + 6, EV_Y + actualFoundationLevel, `FL ${actualFoundationLevel.toFixed(3)}`, 0.3 * S_SCALE, 'A-TEXT');
+  dxf += eText(H, L + abtW + 6, EV_Y + actualFoundationLevel, `FL ${actualFoundationLevel.toFixed(3)}`, 0.3, 'A-TEXT');
 
   // RTL
-  dxf += eText(H, L + abtW + 6, EV_Y + rtl, `RTL ${rtl.toFixed(3)}`, 0.3 * S_SCALE, 'A-TEXT');
+  dxf += eText(H, L + abtW + 6, EV_Y + rtl, `RTL ${rtl.toFixed(3)}`, 0.3, 'A-TEXT');
 
   // NGL Profile (if cross-section data available)
   if (crossSectionData.length >= 2) {
@@ -527,30 +543,30 @@ export function generateBridgeDXF(
   // ── Dimension entities (Elevation) ──
   // Total length
   const dimY = EV_Y + foundationLevel - 3;
-  dxf += eDimAligned(H, 0, dimY, L, dimY, 0, dimY - 1.5, `${L.toFixed(1)}m TOTAL LENGTH`, 'A-DIM');
+  dxf += eDimAligned(H, 0, dimY, L, dimY, L / 2, dimY - 1.5, `${L.toFixed(1)}m TOTAL LENGTH`, 'A-DIM');
 
   // Individual spans
   for (let i = 0; i < nS; i++) {
     const x1 = i * S;
     const x2 = (i + 1) * S;
-    const dy = rtl + 2.5 * S_SCALE + i * 1.2 * S_SCALE + EV_Y;
-    dxf += eDimAligned(H, x1, dy, x2, dy, (x1 + x2) / 2, dy + 1 * S_SCALE, `SPAN ${i + 1}: ${(S / S_SCALE).toFixed(1)}m`, 'A-DIM');
+    const dy = rtl + 2.5 + EV_Y;
+    dxf += eDimAligned(H, x1, dy, x2, dy, (x1 + x2) / 2, dy + 1, `SPAN ${i + 1}: ${(S).toFixed(1)}m`, 'A-DIM');
   }
 
   // Pier depth dimension (on first pier)
   if (nP >= 1) {
     const px = S;
     const dimX = px + pierBaseW / 2 + 2;
-    dxf += eDimAligned(H, dimX, EV_Y + rtl - deckThk - pierCapT, dimX, EV_Y + foundationLevel + pierBaseT,
-      dimX + 1.5, (EV_Y + rtl - deckThk - pierCapT + EV_Y + foundationLevel + pierBaseT) / 2,
-      `${pierD.toFixed(1)}m`, 'A-DIM');
+    dxf += eDimAligned(H, dimX, EV_Y + soffitLevel - 0.05 - pierCapT, dimX, EV_Y + foundationLevel + pierBaseT,
+      dimX + 1.5, (EV_Y + soffitLevel - 0.05 - pierCapT + EV_Y + foundationLevel + pierBaseT) / 2,
+      `${(soffitLevel - 0.05 - pierCapT - foundationLevel - pierBaseT).toFixed(3)}m`, 'A-DIM');
   }
 
   // Bridge type annotation
   const bridgeTypeLabel = isHighLevel
-    ? `HIGH-LEVEL SLAB BRIDGE (Clearance: ${(freeboardAboveHfl / S_SCALE).toFixed(2)}m above HFL | ${(freeboardAboveDwl / S_SCALE).toFixed(2)}m above DWL)`
+    ? `HIGH-LEVEL SLAB BRIDGE | REQUIRED ABOVE HFL: ${basis.required === undefined ? 'NOT SPECIFIED' : basis.required.toFixed(3) + ' m'}`
     : 'SUBMERSIBLE BRIDGE';
-  dxf += eText(H, L / 2, rtl + 5 * S_SCALE + EV_Y, bridgeTypeLabel, 0.5 * S_SCALE, 'A-TEXT');
+  dxf += eText(H, L / 2, rtl + 5 + EV_Y, bridgeTypeLabel, 0.5, 'A-TEXT');
 
   // ═══ PLAN VIEW (Top-down with Skew) ═══════════════════════════════════════
 
@@ -564,15 +580,15 @@ export function generateBridgeDXF(
   ], 'S-DECK', true);
 
   // Centre line of carriageway
-  dxf += eLine(H, -3 * S_SCALE, PV_Y + cW / 2, L + 3 * S_SCALE + shiftFull, PV_Y + cW / 2, 'A-GRID', 'CENTER');
-  dxf += eText(H, L / 2, PV_Y + cW / 2 - 1 * S_SCALE, 'C/L OF CARRIAGEWAY', 0.25 * S_SCALE, 'A-GRID');
+  dxf += eLine(H, -3, PV_Y + cW / 2, L + 3 + shiftFull, PV_Y + cW / 2, 'A-GRID', 'CENTER');
+  dxf += eText(H, L / 2, PV_Y + cW / 2 - 1, 'C/L OF CARRIAGEWAY', 0.25, 'A-GRID');
 
   // Expansion Joints in Plan
   for (let i = 0; i <= nS; i++) {
     const xj = i * S;
     const shift = (cW / 2) * tanSkew;
-    dxf += eLine(H, xj, PV_Y - 0.5 * S_SCALE, xj + shiftFull, PV_Y + cW + 0.5 * S_SCALE, 'A-DIM', 'CONTINUOUS');
-    dxf += eText(H, xj + shift, PV_Y + cW + 1 * S_SCALE, 'EXP. JOINT', 0.2 * S_SCALE, 'A-DIM');
+    dxf += eLine(H, xj, PV_Y - 0.5, xj + shiftFull, PV_Y + cW + 0.5, 'A-DIM', 'CONTINUOUS');
+    dxf += eText(H, xj + shift, PV_Y + cW + 1, 'SUPPORT AXIS', 0.2, 'A-DIM');
   }
 
   // Pier lines in plan
@@ -606,12 +622,12 @@ export function generateBridgeDXF(
 
   // Abutment foundations in plan
   const isAbutC1 = (input.abutmentC1 !== undefined);
-  const baseW = isAbutC1 ? (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) * S_SCALE : abtBaseW;
-  const heelL = isAbutC1 ? (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) * 0.6 * S_SCALE : (abtBaseW - abtW) / 2;
+  const baseW = isAbutC1 ? (input.abutmentC1?.geometry.baseWidth ?? abtBaseW) : abtBaseW;
+  const heelL = isAbutC1 ? (abtBaseW - abtW) * 0.6 : (abtBaseW - abtW) / 2;
   const toeL = isAbutC1 ? baseW - heelL - abtW : (abtBaseW - abtW) / 2;
 
   // Left Abutment Foundation
-  const axL = -toeL;
+  const axL = -abtW / 2 - heelL;
   const shiftL = (cW / 2) * tanSkew;
   dxf += ePoly(H, [
     [axL + shiftL, PV_Y + cW * 0.15],
@@ -621,7 +637,7 @@ export function generateBridgeDXF(
   ], 'S-FNDTN', true, 'HIDDEN');
 
   // Right Abutment Foundation
-  const axR = L - heelL; // For right abutment, heel is usually towards the fill (outward)
+  const axR = L - abtW / 2 - toeL; // For right abutment, heel is usually towards the fill (outward)
   const shiftR = (cW / 2) * tanSkew;
   dxf += ePoly(H, [
     [axR + shiftR, PV_Y + cW * 0.15],
@@ -635,7 +651,7 @@ export function generateBridgeDXF(
 
   // ═══ CROSS-SECTION VIEW ═══════════════════════════════════════════════════
   if (cfg.includeXSection) {
-    const XS_X = -25 * S_SCALE; // X offset for cross-section
+    const XS_X = -25; // X offset for cross-section
 
     // Deck slab
     dxf += ePoly(H, [
@@ -654,54 +670,40 @@ export function generateBridgeDXF(
       ], 'H-CONC', 'ANSI31', 0.03);
     }
 
+    const leftKerb = XS_X + edge, rightKerb = XS_X + cW - edge;
+    dxf += eText(H, XS_X + cW / 2, XS_Y + 1, `${_cW.toFixed(2)}m CLEAR`, 0.3, 'A-DIM');
     // Wearing coat
     dxf += ePoly(H, [
-      [XS_X + kerbW, XS_Y],
-      [XS_X + cW - kerbW, XS_Y],
-      [XS_X + cW - kerbW, XS_Y + wearingCoat],
-      [XS_X + kerbW, XS_Y + wearingCoat],
+      [leftKerb + kerbW, XS_Y],
+      [rightKerb - kerbW, XS_Y],
+      [rightKerb - kerbW, XS_Y + wearingCoat],
+      [leftKerb + kerbW, XS_Y + wearingCoat],
     ], 'S-KERB', true);
 
     // Left kerb
     dxf += ePoly(H, [
-      [XS_X, XS_Y],
-      [XS_X + kerbW, XS_Y],
-      [XS_X + kerbW, XS_Y + kerbH],
-      [XS_X, XS_Y + kerbH],
+      [leftKerb, XS_Y],
+      [leftKerb + kerbW, XS_Y],
+      [leftKerb + kerbW, XS_Y + kerbH],
+      [leftKerb, XS_Y + kerbH],
     ], 'S-KERB', true);
 
     // Right kerb
     dxf += ePoly(H, [
-      [XS_X + cW - kerbW, XS_Y],
-      [XS_X + cW, XS_Y],
-      [XS_X + cW, XS_Y + kerbH],
-      [XS_X + cW - kerbW, XS_Y + kerbH],
+      [rightKerb - kerbW, XS_Y],
+      [rightKerb, XS_Y],
+      [rightKerb, XS_Y + kerbH],
+      [rightKerb - kerbW, XS_Y + kerbH],
     ], 'S-KERB', true);
 
     // Centre line
     dxf += eLine(H, XS_X + cW / 2, XS_Y - deckThk - 1, XS_X + cW / 2, XS_Y + kerbH + 1, 'A-GRID', 'CENTER');
     dxf += eText(H, XS_X + cW / 2, XS_Y + kerbH + 1.5, 'C/L', 0.25, 'A-GRID');
 
-    // Reinforcement circles (schematic)
-    const barSpacing = 0.15; // 150mm c/c
-    const nMainBars = Math.floor(cW / barSpacing);
-    for (let i = 0; i < nMainBars; i++) {
-      const bx = XS_X + barSpacing / 2 + i * barSpacing;
-      const by = XS_Y - deckThk + 0.04; // 40mm cover
-      dxf += eCircle(H, bx, by, 0.01, 'X-REBAR');
-    }
-
-    // Distribution bars (top face)
-    const nDistBars = Math.floor(cW / 0.2);
-    for (let i = 0; i < nDistBars; i++) {
-      const bx = XS_X + 0.1 + i * 0.2;
-      const by = XS_Y - 0.04; // 40mm cover top
-      dxf += eCircle(H, bx, by, 0.008, 'X-REBAR');
-    }
-
+    // Do not imply reinforcement has been designed on a GAD.
     // Width dimension
     dxf += eDimAligned(H, XS_X, XS_Y - deckThk - 2, XS_X + cW, XS_Y - deckThk - 2,
-      XS_X + cW / 2, XS_Y - deckThk - 3, `${cW.toFixed(1)}m WIDTH`, 'A-DIM');
+      XS_X + cW / 2, XS_Y - deckThk - 3, `${cW.toFixed(2)}m OVERALL`, 'A-DIM');
 
     // Thickness dimension
     dxf += eDimAligned(H, XS_X - 2, XS_Y, XS_X - 2, XS_Y - deckThk,
@@ -710,17 +712,17 @@ export function generateBridgeDXF(
     // Labels
     dxf += eText(H, XS_X + cW / 2, XS_Y + kerbH + 3, 'CROSS-SECTION VIEW', 0.7, 'A-TEXT');
     dxf += eText(H, XS_X + cW / 2, XS_Y - deckThk / 2, 'DECK SLAB', 0.2, 'A-TEXT');
-    dxf += eText(H, XS_X + kerbW / 2, XS_Y + kerbH + 0.4, 'KERB', 0.15, 'A-TEXT');
+    dxf += eText(H, leftKerb + kerbW / 2, XS_Y + kerbH + 0.4, 'KERB', 0.15, 'A-TEXT');
     dxf += eText(H, XS_X + cW / 2, XS_Y - deckThk - 4.5,
       `${concreteGrade} | ${steelGrade} | Span ${S}m`, 0.25, 'A-TEXT');
   }
 
   // ═══ TITLE BLOCK ══════════════════════════════════════════════════════════
   if (cfg.includeTitleBlock) {
-    const tbX = L - 22 * S_SCALE;
-    const tbY = foundationLevel + EV_Y - 10 * S_SCALE;
-    const tbW = 20 * S_SCALE;
-    const tbH = 8 * S_SCALE;
+    const tbX = L - 22;
+    const tbY = PV_Y - 15;
+    const tbW = 20;
+    const tbH = 8;
 
     // Outer border
     dxf += ePoly(H, [
@@ -746,9 +748,9 @@ export function generateBridgeDXF(
     dxf += eText(H, tbX + 0.3, tbY + tbH * 0.6 - 1.4, 'GENERAL ARRANGEMENT DRAWING', 0.25, 'A-TITLE');
 
     dxf += eText(H, tbX + tbW * 0.55 + 0.3, tbY + tbH * 0.6 - 0.7, 'SCALE', 0.18, 'A-TITLE');
-    dxf += eText(H, tbX + tbW * 0.55 + 0.3, tbY + tbH * 0.6 - 1.4, '1:100 (on A1)', 0.2, 'A-TITLE');
+    dxf += eText(H, tbX + tbW * 0.55 + 0.3, tbY + tbH * 0.6 - 1.4, 'MODEL 1:1 / PLOT NTS', 0.2, 'A-TITLE');
 
-    dxf += eText(H, tbX + 0.3, tbY + 0.8, 'IRC:6-2016 / IRC:112-2015 / IS:456-2000', 0.15, 'A-TITLE');
+    dxf += eText(H, tbX + 0.3, tbY + 0.8, 'PRELIMINARY - NOT FOR CONSTRUCTION', 0.15, 'A-TITLE');
     dxf += eText(H, tbX + 0.3, tbY + 0.3, 'Bridge Slab Design Suite', 0.15, 'A-TITLE');
 
     // Date
@@ -758,8 +760,8 @@ export function generateBridgeDXF(
   }
 
   // ═══ ELEVATION VIEW TITLE ═════════════════════════════════════════════════
-  dxf += eText(H, L / 2, rtl + 7 * S_SCALE + EV_Y, `${textSafe(projectName)} — GENERAL ARRANGEMENT`, 0.8 * S_SCALE, 'A-TEXT');
-  dxf += eText(H, L / 2, rtl + 6 * S_SCALE + EV_Y, `Total: ${(L / S_SCALE).toFixed(1)}m | ${nS} Spans @ ${(S / S_SCALE).toFixed(1)}m | Skew: ${skew}°`, 0.35 * S_SCALE, 'A-TEXT');
+  dxf += eText(H, L / 2, rtl + 7 + EV_Y, `${textSafe(projectName)} — GENERAL ARRANGEMENT`, 0.8, 'A-TEXT');
+  dxf += eText(H, L / 2, rtl + 6 + EV_Y, `Total: ${(L).toFixed(1)}m | ${nS} Spans @ ${(S).toFixed(1)}m | Skew: ${skew}°`, 0.35, 'A-TEXT');
 
   dxf += '  0\nENDSEC\n';
 
@@ -790,8 +792,8 @@ function headerPt(name: string, x: number, y: number, z: number): string {
 /** LINE entity with handle and lineweight */
 function eLine(H: HandleRegistry, x1: number, y1: number, x2: number, y2: number,
   layer: string, lt = 'CONTINUOUS'): string {
-  return `  0\nLINE\n  5\n${H.next_handle()}\n  8\n${layerSafe(layer)}\n  6\n${layerSafe(lt)}\n` +
-    ` 10\n${dN(x1)}\n 20\n${dN(y1)}\n 30\n0\n 11\n${dN(x2)}\n 21\n${dN(y2)}\n 31\n0\n`;
+  return `  0\nLINE\n  5\n${H.next_handle()}\n100\nAcDbEntity\n  8\n${layerSafe(layer)}\n  6\n${layerSafe(lt)}\n100\nAcDbLine\n` +
+    ` 10\n${H.coordinate(x1)}\n 20\n${H.coordinate(y1)}\n 30\n0\n 11\n${H.coordinate(x2)}\n 21\n${H.coordinate(y2)}\n 31\n0\n`;
 }
 
 /** LWPOLYLINE entity */
@@ -800,7 +802,7 @@ function ePoly(H: HandleRegistry, pts: number[][], layer: string, closed = true,
   let s = `  0\nLWPOLYLINE\n  5\n${H.next_handle()}\n100\nAcDbEntity\n  8\n${layerSafe(layer)}\n  6\n${layerSafe(lt)}\n100\nAcDbPolyline\n`;
   s += ` 90\n${pts.length}\n 70\n${closed ? 1 : 0}\n`;
   for (const [x, y] of pts) {
-    s += ` 10\n${dN(x)}\n 20\n${dN(y)}\n`;
+    s += ` 10\n${H.coordinate(x)}\n 20\n${H.coordinate(y)}\n`;
   }
   return s;
 }
@@ -809,15 +811,16 @@ function ePoly(H: HandleRegistry, pts: number[][], layer: string, closed = true,
 function eText(H: HandleRegistry, x: number, y: number, text: string,
   height: number, layer: string): string {
   const safe = textSafe(text);
+  const align = layer === 'A-TITLE' ? 0 : 1;
   return `  0\nTEXT\n  5\n${H.next_handle()}\n100\nAcDbEntity\n  8\n${layerSafe(layer)}\n100\nAcDbText\n` +
-    `  7\nSTANDARD\n 10\n${dN(x)}\n 20\n${dN(y)}\n 30\n0\n 40\n${dN(height)}\n  1\n${safe}\n` +
-    ` 72\n1\n100\nAcDbText\n 11\n${dN(x)}\n 21\n${dN(y)}\n 31\n0\n 73\n0\n`;
+    `  7\nSTANDARD\n 10\n${H.coordinate(x)}\n 20\n${H.coordinate(y)}\n 30\n0\n 40\n${H.coordinate(height)}\n  1\n${safe}\n` +
+    ` 72\n${align}\n100\nAcDbText\n 11\n${H.coordinate(x)}\n 21\n${H.coordinate(y)}\n 31\n0\n 73\n0\n`;
 }
 
 /** CIRCLE entity */
 function eCircle(H: HandleRegistry, cx: number, cy: number, r: number, layer: string): string {
   return `  0\nCIRCLE\n  5\n${H.next_handle()}\n100\nAcDbEntity\n  8\n${layerSafe(layer)}\n100\nAcDbCircle\n` +
-    ` 10\n${dN(cx)}\n 20\n${dN(cy)}\n 30\n0\n 40\n${dN(r)}\n`;
+    ` 10\n${H.coordinate(cx)}\n 20\n${H.coordinate(cy)}\n 30\n0\n 40\n${H.coordinate(r)}\n`;
 }
 
 /** HATCH entity — creates a filled boundary with a standard AutoCAD pattern */
@@ -828,7 +831,7 @@ function eHatch(H: HandleRegistry, pts: number[][], layer: string,
   s += '210\n0\n220\n0\n230\n1\n';   // Normal vector
   s += `  2\n${patternName}\n`;       // Pattern name
   s += ' 70\n0\n';                     // Solid fill = 0 (pattern)
-  s += ' 71\n1\n';                     // Associative = 1
+  s += ' 71\n0\n';                     // No source boundary handles
   s += ' 91\n1\n';                     // Number of boundary paths
 
   // Boundary path (polyline)
@@ -838,40 +841,28 @@ function eHatch(H: HandleRegistry, pts: number[][], layer: string,
   s += ` 93\n${pts.length}\n`;         // Number of vertices
 
   for (const [x, y] of pts) {
-    s += ` 10\n${dN(x)}\n 20\n${dN(y)}\n 42\n0\n`;
+    s += ` 10\n${H.coordinate(x)}\n 20\n${H.coordinate(y)}\n 42\n0\n`;
   }
 
   s += ' 97\n0\n';                     // Number of source boundary objects
   s += ' 75\n0\n';                     // Hatch style: normal
   s += ' 76\n1\n';                     // Pattern type: predefined
   s += ` 52\n0\n`;                     // Pattern angle
-  s += ` 41\n${dN(patternScale)}\n`;   // Pattern scale
+  s += ` 41\n${H.coordinate(patternScale)}\n`;   // Pattern scale
   s += ' 77\n0\n';                     // Pattern double flag
   s += ' 47\n1\n';                     // Pixel size
   s += ' 98\n1\n';                     // Number of seed points
-  s += ` 10\n${dN((pts[0][0] + pts[2][0]) / 2)}\n 20\n${dN((pts[0][1] + pts[2][1]) / 2)}\n`;
+  s += ` 10\n${H.coordinate((pts[0][0] + pts[2][0]) / 2)}\n 20\n${H.coordinate((pts[0][1] + pts[2][1]) / 2)}\n`;
 
   return s;
 }
 
-/**
- * DIMENSION entity (aligned) — annotated measurement line
- * Emits extension lines + text via DXF DIMENSION entity
- */
+/** Static annotation avoids dangling anonymous DIMENSION block references. */
 function eDimAligned(H: HandleRegistry, x1: number, y1: number, x2: number, y2: number,
   textX: number, textY: number, text: string, layer: string): string {
-  let s = `  0\nDIMENSION\n  5\n${H.next_handle()}\n100\nAcDbEntity\n  8\n${layerSafe(layer)}\n100\nAcDbDimension\n`;
-  // Definition point (extension line 2 end)
-  s += ` 10\n${dN(x2)}\n 20\n${dN(y2)}\n 30\n0\n`;
-  // Middle of dimension text
-  s += ` 11\n${dN(textX)}\n 21\n${dN(textY)}\n 31\n0\n`;
-  s += ' 70\n1\n'; // Aligned dimension type
-  s += `  1\n${textSafe(text)}\n`;
-  s += '  3\nSTANDARD\n'; // DIMSTYLE name
-  s += '100\nAcDbAlignedDimension\n';
-  // Extension line 1 start
-  s += ` 13\n${dN(x1)}\n 23\n${dN(y1)}\n 33\n0\n`;
-  // Extension line 2 start
-  s += ` 14\n${dN(x2)}\n 24\n${dN(y2)}\n 34\n0\n`;
-  return s;
+  const tick = 0.12;
+  return eLine(H, x1, y1, x2, y2, layer)
+    + eLine(H, x1-tick, y1-tick, x1+tick, y1+tick, layer)
+    + eLine(H, x2-tick, y2-tick, x2+tick, y2+tick, layer)
+    + eText(H, textX, textY, text, 0.25, layer);
 }

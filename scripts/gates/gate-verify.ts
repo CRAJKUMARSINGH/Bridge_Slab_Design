@@ -25,9 +25,12 @@
 //     containment/GATE-LEDGER.json is GREEN without a verifier record whose
 //     evidence exists on disk.
 //
-// Every template in the registry is UNRESOLVED, because the template documents
-// were purged with no surviving copy. That is the recorded disposition the
-// instruction asks for, not a claim that the kit was recovered.
+// A template's disposition is DEFINED when its original skeleton was recovered
+// from Git history — the pre-purge tree at commit 69a20ea still holds all 22
+// under docs/phase-2/_templates/, and origin/main's 7f2445f checkpoint holds a
+// near-identical set — and UNRESOLVED when no surviving copy could be found.
+// The registry records the source commit, path and blob SHA for every recovered
+// contract, so the disposition is evidence, not an assertion.
 //
 // 9 assertions:
 //   1. the registry declares a schema version the verifier supports.

@@ -124,6 +124,7 @@ export async function generateCompleteExcel(
   }
   
   const workbook = new ExcelJS.Workbook();
+  workbook.calcProperties.fullCalcOnLoad = true;
   
   // Set workbook properties
   workbook.creator = 'Bridge Design App';
@@ -245,6 +246,8 @@ export async function generateCompleteExcel(
 
   // ---- Post-processing (applies to BOTH book variants) ----
 
+  appendFormulaCoverage(workbook);
+
   // Add a detailed engineering story block to every sheet so reviewers get
   // context, assumptions, governing values, and decision trace in-place.
   applyDetailedNarrativeToAllSheets(workbook, enhancedInput);
@@ -263,6 +266,23 @@ export async function generateCompleteExcel(
   // Generate buffer
   const buffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(buffer);
+}
+
+function appendFormulaCoverage(workbook: ExcelJS.Workbook): void {
+  const index = workbook.getWorksheet('INDEX')!;
+  const coverage = workbook.worksheets.map((sheet) => {
+    let formulas = 0;
+    sheet.eachRow((row) => row.eachCell((cell) => {
+      if (cell.type === ExcelJS.ValueType.Formula) formulas += 1;
+    }));
+    return [sheet.name, formulas, formulas ? 'Formula cells present. Other outputs may be snapshots.' : 'No live formulas'];
+  });
+  index.addRow([]);
+  index.addRow(['FORMULA COVERAGE AT GENERATION']).font = { bold: true };
+  index.addRow([null, 'Sheet', 'Formula cells', 'Coverage note']).font = { bold: true };
+  for (const [name, count, note] of coverage) index.addRow([null, name, count, note]).height = 30;
+  index.getColumn(4).width = 42;
+  index.getColumn(4).alignment = { wrapText: true };
 }
 
 /**

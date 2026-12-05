@@ -9,6 +9,7 @@ import { buildHydraulicsPreviewRows } from '../shared/hydraulics-sheet-preview';
 import { drawWbInputTemplateSheets } from './pdf-input-template-sheets';
 import { getFullTechnicalComputationNarrativeChunks } from '../bridge-excel-generator/narrative-engine';
 import { deckSlabThicknessOf } from '../bridge-excel-generator/input-contract';
+import { buildOutputReview } from '../bridge-excel-generator/output-review';
 
 const DARK_BLUE: [number, number, number] = [31, 73, 107];
 const MID_BLUE:  [number, number, number] = [40, 80, 150];
@@ -389,6 +390,14 @@ export async function generateDesignPDF(input: EnhancedProjectInput): Promise<Bu
     ]);
   }
 
+  heading('Project Calculation Review');
+  tableWrapped(
+    ['Design area', 'Project evidence', 'Review basis'],
+    buildOutputReview(input).map(({ topic, projectEvidence, reviewAction }) => ({
+      cells: [topic, projectEvidence, reviewAction],
+    })),
+    [42, 55, 83],
+  );
   const buffer = doc.output('arraybuffer');
   return Buffer.from(buffer);
 }

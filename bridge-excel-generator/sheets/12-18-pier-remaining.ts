@@ -6,6 +6,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { footingReview } from '../output-review';
 import type { EnhancedProjectInput, PierDesignResult, SteelDetails } from '../types';
 import { addTableHeader, addTableRow, setColumnWidths, setCellValue } from '../utils';
 import { PIER_STABILITY_ROWS } from './09-stability-check-pier';
@@ -64,6 +65,8 @@ export async function generateFootingDesignSheet(
   setCellValue(ws, 5, 3, 'm');
   setCellValue(ws, 6, 1, 'Reinforcement');
   setCellValue(ws, 6, 2, steelText(pier.footing.reinforcement));
+  ws.mergeCells('A8:E8');
+  setCellValue(ws, 8, 1, 'See Footing STRESS DIAGRAM for peak pressure by load case and contact review.');
 }
 
 export async function generateFootingStressDiagramSheet(
@@ -79,7 +82,7 @@ export async function generateFootingStressDiagramSheet(
   const PS = `'${PIER_STABILITY_ROWS.sheet}'`;
   const caseRow = PIER_STABILITY_ROWS.firstCaseRow; // service case governs bearing (engine design-engine.ts govCase)
 
-  setCellValue(ws, 3, 1, 'Governing values (retrieved live from the pier stability model)');
+  setCellValue(ws, 3, 1, 'Service-case pressure profile from the pier stability model');
   ws.getCell(3, 1).font = { bold: true, size: 11, color: { argb: 'FF1F496B' } };
   const put = (row: number, label: string, value: { formula: string; result: number }, unit: string): void => {
     setCellValue(ws, row, 1, label);
@@ -110,8 +113,44 @@ export async function generateFootingStressDiagramSheet(
       i === 0 ? 'Min edge' : i === lastIdx ? 'Max edge' : 'Base section',
       { formula: `=$B$11+($B$10-$B$11)*${i}/${lastIdx}`, result: Number(dist[i].toFixed(3)) },
       { formula: `=${PS}!B${PIER_STABILITY_ROWS.sbc}`, result: input.sbc },
-      { formula: `=IF(C${row}<=D${row},"SAFE","UNSAFE")`, result: dist[i] <= input.sbc ? 'SAFE' : 'UNSAFE' },
+      { formula: `=IF(C${row}<0,"CONTACT REVIEW",IF(C${row}<=D${row},"SAFE","UNSAFE"))`,
+        result: dist[i] < 0 ? 'CONTACT REVIEW' : dist[i] <= input.sbc ? 'SAFE' : 'UNSAFE' },
     ]);
+  }
+  const reviewRow = 16 + dist.length;
+  addTableHeader(ws, reviewRow, ['Load-case pressure review', '', 'Peak (kN/m²)', 'Min (kN/m²)', 'Review']);
+  const review = footingReview(input);
+  for (const [offset, [label, value, basis]] of review.entries()) {
+    const row = reviewRow + 1 + offset;
+    ws.mergeCells(row, 1, row, 2);
+    setCellValue(ws, row, 1, label);
+    if (typeof value === 'number') {
+      const caseIndex = pier.loadCases.findIndex((load) => load.description === label);
+      const load = pier.loadCases[caseIndex];
+      const sourceRow = PIER_STABILITY_ROWS.firstCaseRow + caseIndex;
+      const average = `${PS}!H${sourceRow}/$B$8`;
+      const bending = `ABS(${PS}!J${sourceRow})/$B$9`;
+      const minimum = 2 * load.verticalForce / (pier.footing.width * pier.footing.length) - value;
+      const status = minimum < 0 ? 'CONTACT REVIEW' : value > input.sbc ? 'ABOVE SBC' : 'WITHIN SCREEN';
+      setCellValue(ws, row, 3, { formula: `=${average}+${bending}`, result: value });
+      setCellValue(ws, row, 4, { formula: `=${average}-${bending}`, result: minimum });
+      setCellValue(ws, row, 5, {
+        formula: `=IF(D${row}<0,"CONTACT REVIEW",IF(C${row}>${PS}!B${PIER_STABILITY_ROWS.sbc},"ABOVE SBC","WITHIN SCREEN"))`,
+        result: status,
+      });
+    } else {
+      ws.mergeCells(row, 4, row, 5);
+      const first = reviewRow + 3;
+      const last = reviewRow + review.length;
+      setCellValue(ws, row, 3, offset === 1 && review.length > 2 ? {
+        formula: `=INDEX(A${first}:A${last},MATCH(MAX(C${first}:C${last}),C${first}:C${last},0))`,
+        result: value,
+      } : value);
+      setCellValue(ws, row, 4, basis);
+    }
+    ws.getCell(row, 1).alignment = { wrapText: true };
+    ws.getCell(row, 4).alignment = { wrapText: true };
+    ws.getRow(row).height = 48;
   }
 }
 

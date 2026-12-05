@@ -20,13 +20,13 @@ import {
 } from './svg-diagrams';
 import { calculateReinforcement, generateReinforcementDetailSVG, generateReinforcementSectionSVG } from './reinforcement-drawings';
 import { calculateDetailedAbutmentDesign, calculateDetailedEstimation, calculateDeckAnchorage } from './remote-app-adapter';
-import { formatZodIssues, projectInputBodySchema } from './project-input-zod';
+import { DrawingInputError, resolveDrawingBasis } from './dxf-basis';
+import { dxfInputBodySchema, formatZodIssues, projectInputBodySchema } from './project-input-zod';
 import {
-  isLikelyXlsxZip,
-  MAX_UPLOAD_XLSX_BYTES,
   parseExcelToProjectInput,
   validateParsedInput,
 } from './excel-parser';
+import { guardProxyUrl, validateUpload } from './security';
 import { generateComprehensivePDF } from './comprehensive-pdf-export';
 import { generateHTMLDesignReport } from './design-report';
 import { validateDesign, generateValidationHTML } from './claude-validator';
@@ -137,11 +137,14 @@ function mergeInputFromRequest(req: Request): ProjectInput {
 }
 
 /** Zod + merge — same contract as POST /calculate. */
-function parseMergedProjectInput(body: unknown):
+function parseMergedProjectInput(
+  body: unknown,
+  schema: typeof projectInputBodySchema | typeof dxfInputBodySchema = projectInputBodySchema,
+):
   | { ok: true; input: ProjectInput }
   | { ok: false; issues: ReturnType<typeof formatZodIssues> } {
   const raw = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  const parsed = projectInputBodySchema.safeParse(raw);
+  const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     return { ok: false, issues: formatZodIssues(parsed.error) };
   }
@@ -571,10 +574,11 @@ router.post('/dxf', async (req, res) => {
     const profile = {
       acadVersion: raw.acadVersion === 'AC1018' ? 'AC1018' as const : 'AC1021' as const,
       includeHatch: raw.includeHatch ?? true,
+      includeDeckDiscontinuities: raw.includeDeckDiscontinuities === true,
       units: (raw.units === 'mm' ? 'mm' : 'm') as 'm' | 'mm'
     };
-    
-    const out = parseMergedProjectInput(req.body);
+
+    const out = parseMergedProjectInput(req.body, dxfInputBodySchema);
     if (!out.ok) {
       res.status(400).json({
         success: false,
@@ -583,7 +587,9 @@ router.post('/dxf', async (req, res) => {
       });
       return;
     }
-    const input = out.input;
+    const basis = resolveDrawingBasis(out.input);
+    if (basis.dwlNote) throw new DrawingInputError(basis.dwlNote);
+    const input = { ...out.input, deckSoffitLevel: basis.soffit };
     const designResults = calculateCached(input);
     const enhancedInput = { ...input, ...designResults } as EnhancedProjectInput;
     const dxfContent = generateBridgeDXF(enhancedInput, profile);
@@ -591,7 +597,7 @@ router.post('/dxf', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${input.projectName.replace(/\s+/g, '_')}_Drawings.dxf"`);
     res.send(dxfContent);
   } catch (error) {
-    res.status(500).json({ success: false, error: errorMessage(error) });
+    res.status(error instanceof DrawingInputError ? 422 : 500).json({ success: false, error: errorMessage(error) });
   }
 });
 
@@ -619,23 +625,15 @@ router.post('/report-model', async (req, res) => {
  */
 router.post('/upload-excel', async (req, res) => {
   try {
-    // Expect base64-encoded Excel file in body.file
-    const fileBase64 = req.body.file;
-    if (!fileBase64 || typeof fileBase64 !== 'string') {
-      res.status(400).json({ success: false, error: 'No file provided (expected base64 in body.file)' });
+    // Expect base64-encoded Excel file in body.file; MIME allowlist + magic bytes +
+    // size cap are enforced in server/security.ts (P2-W04 T4.6).
+    const decision = validateUpload(req.body.file, req.body.mimeType ?? req.body.mime);
+    if (!decision.ok) {
+      res.status(decision.status).json({ success: false, error: decision.error });
       return;
     }
-    if (fileBase64.length > Math.ceil((MAX_UPLOAD_XLSX_BYTES * 4) / 3) + 16) {
-      res.status(413).json({ success: false, error: `File too large (max ${MAX_UPLOAD_XLSX_BYTES} bytes)` });
-      return;
-    }
-    
-    const buffer = Buffer.from(fileBase64, 'base64');
-    if (buffer.length === 0 || !isLikelyXlsxZip(buffer)) {
-      res.status(400).json({ success: false, error: 'Invalid XLSX file payload' });
-      return;
-    }
-    const parsed = await parseExcelToProjectInput(buffer);
+
+    const parsed = await parseExcelToProjectInput(decision.buffer);
     const validation = validateParsedInput(parsed.input);
     
     res.json({
@@ -1105,9 +1103,33 @@ router.post('/pier-cases/generate', (req, res) => {
  * http://localhost:8000 in dev).
  */
 router.post('/slabdraw-zip', async (req: Request, res: Response) => {
-  const slabdrawUrl = (process.env.SLABDRAW_URL || 'http://localhost:8000').replace(/\/$/, '');
+  let slabdrawUrl: string;
+  try {
+    // KERO-005: refuse a loopback / metadata proxy target in production.
+    slabdrawUrl = guardProxyUrl(
+      process.env.SLABDRAW_URL || 'http://localhost:8000',
+      process.env.NODE_ENV,
+    );
+  } catch (e: unknown) {
+    res.status(400).json({
+      success: false,
+      error: e instanceof Error ? e.message : 'Invalid slabdraw proxy target',
+    });
+    return;
+  }
   const slabdrawTimeoutMs = getPositiveIntEnv('SLABDRAW_TIMEOUT', 30000);
   const slabdrawRetry = getPositiveIntEnv('SLABDRAW_RETRY', 3);
+
+  // KERO-005: validate before forwarding — no raw body passthrough to the proxy.
+  const parsedBody = projectInputBodySchema.safeParse(req.body ?? {});
+  if (!parsedBody.success) {
+    res.status(400).json({
+      success: false,
+      error: 'Invalid request body',
+      issues: formatZodIssues(parsedBody.error),
+    });
+    return;
+  }
 
   try {
     const upstream = await fetchWithTimeoutAndRetry(
@@ -1115,7 +1137,7 @@ router.post('/slabdraw-zip', async (req: Request, res: Response) => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(req.body ?? {}),
+        body: JSON.stringify(parsedBody.data),
       },
       slabdrawTimeoutMs,
       slabdrawRetry,
@@ -1163,7 +1185,19 @@ router.post('/slabdraw-zip', async (req: Request, res: Response) => {
  * Proxies to slabdraw's /healthz endpoint to check connectivity and version.
  */
 router.get('/slabdraw-health', async (_req, res) => {
-  const slabdrawUrl = (process.env.SLABDRAW_URL || 'http://localhost:8000').replace(/\/$/, '');
+  let slabdrawUrl: string;
+  try {
+    slabdrawUrl = guardProxyUrl(
+      process.env.SLABDRAW_URL || 'http://localhost:8000',
+      process.env.NODE_ENV,
+    );
+  } catch (e: unknown) {
+    res.status(400).json({
+      success: false,
+      error: e instanceof Error ? e.message : 'Invalid slabdraw proxy target',
+    });
+    return;
+  }
   const slabdrawTimeoutMs = getPositiveIntEnv('SLABDRAW_TIMEOUT', 30000);
   const slabdrawRetry = getPositiveIntEnv('SLABDRAW_RETRY', 3);
 

@@ -6,6 +6,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { bearingReview } from '../output-review';
 import type { EnhancedProjectInput } from '../types';
 import {
   addSectionDivider,
@@ -28,9 +29,12 @@ export async function generateBearingDetailsSheet(
   const ws = workbook.addWorksheet('BEARING DETAILS');
   setColumnWidths(ws, [6, 40, 22, 22]);
 
-  addTitle(ws, 1, 'ELASTOMERIC BEARING DESIGN — IRC:78 §300', 14, 1, 4);
+  addTitle(ws, 1, 'ELASTOMERIC BEARING REVIEW', 14, 1, 4);
   addTitle(ws, 2, input.projectName, 11, 1, 4);
-  setCellValue(ws, 3, 1, 'Governing clauses: IRC:78 §303.2.1 allowable compression 7 MPa, §303.2.2 shear γ=0.7, §303.2.3 rotation; IRC:6 §210 arrangement');
+  ws.mergeCells('A3:D3');
+  setCellValue(ws, 3, 1, 'Sections A–C show preliminary estimates. Section D uses the supplied bearing geometry and support actions.');
+  ws.getCell('A3').alignment = { wrapText: true };
+  ws.getRow(3).height = 30;
 
   const lanes = input.numberOfLanes ?? 2;
   const bearingsPerPier = lanes <= 2 ? 4 : lanes <= 4 ? 6 : 8;
@@ -119,6 +123,48 @@ export async function generateBearingDetailsSheet(
     'Summary: Elastomeric bearing pad ' + `${(L*1000).toFixed(0)}×${(B*1000).toFixed(0)}×${(tProvided*1000).toFixed(0)} mm. ` +
     'References: IRC:78 §300 scope, §303.2.1 compression ≤ 7 MPa, §303.2.2 shear γ ≤ 0.7, §303.2.3 rotation check; ' +
     'IRC:6 §210.1 fixed/free arrangement, §210.2 pier cap seats.');
+  styleHeader(ws, r + 2, 'D — PROJECT BEARING INPUTS AND DEMANDS', 1, 4);
+  addTableHeader(ws, r + 3, ['#', 'Parameter', 'Value', 'Basis']);
+  const review = bearingReview(input.bearingReview);
+  const pad = input.bearingReview;
+  const rows = new Map<string, number>();
+  if (pad && typeof review[0][1] === 'number') {
+    const variables = [
+      ['widthMm', 'Pad width (mm)'], ['lengthMm', 'Pad length (mm)'],
+      ['coverMm', 'Side cover (mm)'], ['layerThicknessMm', 'Interior layer thickness (mm)'],
+      ['interiorLayers', 'Interior layers'], ['outerLayerThicknessMm', 'Outer layer thickness (mm)'],
+      ['shimThicknessMm', 'Shim thickness (mm)'], ['minReactionKn', 'Minimum reaction (kN)'],
+      ['maxReactionKn', 'Maximum reaction (kN)'], ['movementWidthMm', 'Movement along width (mm)'],
+      ['movementLengthMm', 'Movement along length (mm)'], ['rotationWidthRad', 'Rotation along width (rad)'],
+      ['rotationLengthRad', 'Rotation along length (rad)'],
+    ] as const;
+    for (const [offset, [key, label]] of variables.entries()) {
+      const row = r + 4 + offset;
+      rows.set(key, row);
+      addTableRow(ws, row, ['', label, pad[key], 'Project input']);
+    }
+    r += variables.length;
+  }
+  const ref = (key: string) => `C${rows.get(key)}`;
+  const width = `(${ref('widthMm')}-2*${ref('coverMm')})`;
+  const length = `(${ref('lengthMm')}-2*${ref('coverMm')})`;
+  const elastomer = `(${ref('interiorLayers')}*${ref('layerThicknessMm')}+2*${ref('outerLayerThicknessMm')})`;
+  const area = `C${r + 5}`;
+  const formulas = [
+    `${elastomer}+(${ref('interiorLayers')}+1)*${ref('shimThicknessMm')}`,
+    `${width}*${length}`,
+    `${area}/(2*(${width}+${length})*${ref('layerThicknessMm')})`,
+    `${ref('minReactionKn')}*1000/${area}`,
+    `${ref('maxReactionKn')}*1000/${area}`,
+    `SQRT(${ref('movementWidthMm')}^2+${ref('movementLengthMm')}^2)/${elastomer}`,
+    `ABS(${ref('rotationWidthRad')})+ABS(${ref('rotationLengthRad')})*${length}/${width}`,
+  ];
+  for (const [offset, [label, value, basis]] of review.entries()) {
+    const row = r + 4 + offset;
+    addTableRow(ws, row, [offset + 1, label, typeof value === 'number' ? { formula: formulas[offset], result: value } : value, basis]);
+    ws.getCell(row, 4).alignment = { wrapText: true };
+    ws.getRow(row).height = 48;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -143,8 +189,7 @@ export async function generateExpansionJointSheet(
 
   // Standard strip-seal modules (mm): 40, 80, 120, 160, 200
   const modules = [40, 80, 120, 160, 200];
-  let jointSize = modules[0];
-  for (const m of modules) if (m >= perJoint * 1000) { jointSize = m; break; }
+  const jointSize = modules.find((size) => size >= perJoint * 1000) ?? 'Review required';
 
   // Drainage — outlets at 5 m c/c along both kerbs (IRC:6 §211.1)
   const outletSpacing = 5;
@@ -159,25 +204,28 @@ export async function generateExpansionJointSheet(
   r += 1;
   addTableHeader(ws, r, ['#', 'Parameter', 'Value', 'Ref / Note']);
   r += 1;
-  addTableRow(ws, r, ['1', 'Total bridge length L (m)', input.totalLength.toFixed(2), '']);
-  addTableRow(ws, r + 1, ['2', 'α (coefficient of thermal, 1/°C)', alpha.toExponential(2), 'Concrete IRC:112 §1.3']);
-  addTableRow(ws, r + 2, ['3', 'ΔT design (°C)', deltaT.toString(), 'IRC:6 §211.2 annual range']);
-  addTableRow(ws, r + 3, ['4', 'ΔL_total = α·L·ΔT (mm)', (totalMovement * 1000).toFixed(2), 'Unfactored contraction + expansion']);
-  addTableRow(ws, r + 4, ['5', 'No. of joints (spans+1)', nJoints.toString(), 'Each pier cap + 2 abutment joints']);
-  addTableRow(ws, r + 5, ['6', 'Δ per joint + 15% (mm)', (perJoint * 1000).toFixed(1), 'Includes tolerance & construction']);
-  addTableRow(ws, r + 6, ['7', 'Strip-seal module selected (mm)', jointSize.toString(), 'Standard sizes: 40/80/120/160/200']);
-  addTableRow(ws, r + 7, ['8', 'Total linear metres of joints (m)', (nJoints * input.carriageWidth).toFixed(2), 'Carriageway width per joint']);
+  const jointStart = r;
+  addTableRow(ws, r, ['1', 'Total bridge length L (m)', input.totalLength, 'Project input']);
+  addTableRow(ws, r + 1, ['2', 'α (coefficient of thermal, 1/°C)', alpha, 'Concrete IRC:112 §1.3']);
+  addTableRow(ws, r + 2, ['3', 'ΔT design (°C)', deltaT, 'IRC:6 §211.2 annual range']);
+  addTableRow(ws, r + 3, ['4', 'ΔL_total = α·L·ΔT (mm)', { formula: `C${r}*C${r + 1}*C${r + 2}*1000`, result: totalMovement * 1000 }, 'Unfactored contraction + expansion']);
+  addTableRow(ws, r + 4, ['5', 'No. of joints (spans+1)', { formula: `C${r + 9}+1`, result: nJoints }, 'Each pier cap + 2 abutment joints']);
+  addTableRow(ws, r + 5, ['6', 'Δ per joint + 15% (mm)', { formula: `C${r + 3}/MAX(1,C${r + 4})*1.15`, result: perJoint * 1000 }, 'Includes tolerance & construction']);
+  addTableRow(ws, r + 6, ['7', 'Strip-seal module selected (mm)', { formula: `IF(C${r + 5}>200,"Review required",MAX(40,ROUNDUP(C${r + 5}/40,0)*40))`, result: jointSize }, 'Standard sizes: 40/80/120/160/200']);
+  addTableRow(ws, r + 7, ['8', 'Total linear metres of joints (m)', { formula: `C${r + 4}*C${r + 10}`, result: nJoints * input.carriageWidth }, 'Carriageway width per joint']);
   addTableRow(ws, r + 8, ['9', 'Type / Make', 'Compression seal / Strip-seal (SAES compliant)', 'MORTH §506.2.1 / §506.2.2']);
-  r += 10;
+  addTableRow(ws, r + 9, ['', 'Number of spans', input.numberOfSpans, 'Project input']);
+  addTableRow(ws, r + 10, ['', 'Carriageway width (m)', input.carriageWidth, 'Project input']);
+  r += 12;
 
   styleHeader(ws, r, 'B — DECK DRAINAGE & SCOUR (IRC:6 §211.1 / MORTH §506.2.3)', 1, 4);
   r += 1;
   addTableHeader(ws, r, ['#', 'Parameter', 'Value', 'Ref / Note']);
   r += 1;
   addTableRow(ws, r, ['1', 'Deck cross-fall (%)', '2.5', 'IRC:6 §211.1 standard camber']);
-  addTableRow(ws, r + 1, ['2', 'Outlet spacing c/c (m)', outletSpacing.toString(), 'MORTH §506.2.3 ≤ 5 m in kerb line']);
-  addTableRow(ws, r + 2, ['3', 'Outlets per kerb line (nos)', outletsPerSide.toString(), 'ceil(length / spacing)']);
-  addTableRow(ws, r + 3, ['4', 'Total outlets — both sides (nos)', totalOutlets.toString(), 'Symmetric left/right kerb']);
+  addTableRow(ws, r + 1, ['2', 'Outlet spacing c/c (m)', outletSpacing, 'MORTH §506.2.3 ≤ 5 m in kerb line']);
+  addTableRow(ws, r + 2, ['3', 'Outlets per kerb line (nos)', { formula: `ROUNDUP(C${jointStart}/C${r + 1},0)`, result: outletsPerSide }, 'ceil(length / spacing)']);
+  addTableRow(ws, r + 3, ['4', 'Total outlets — both sides (nos)', { formula: `2*C${r + 2}`, result: totalOutlets }, 'Symmetric left/right kerb']);
   addTableRow(ws, r + 4, ['5', 'Grate size (mm)', `${Math.round(Math.sqrt(grateArea)*1000)}`, 'Min clear 0.01 m² per §506.2.3']);
   addTableRow(ws, r + 5, ['6', 'Clear grate area (m²)', grateArea.toFixed(4), '≥ 0.010 — OK']);
   addTableRow(ws, r + 6, ['7', 'Sump / Collection tray Ø (mm)', sumpDia.toString(), 'Debris tray before discharge']);
@@ -277,9 +325,10 @@ export async function generateApproachSlabSheet(
   r += 1;
   addTableHeader(ws, r, ['#', 'Parameter', 'Value', 'Clause / Note']);
   r += 1;
-  addTableRow(ws, r, ['1', 'Slab Length L (m)', L.toFixed(2), 'IRC:112 §11.5 min 3 m provided']);
+  const geometryRow = r;
+  addTableRow(ws, r, ['1', 'Slab Length L (m)', L, 'IRC:112 §11.5 min 3 m provided']);
   addTableRow(ws, r + 1, ['2', 'Slab width W = carriageway (m)', W.toFixed(2), 'Full width transition']);
-  addTableRow(ws, r + 2, ['3', 'Slab thickness t (mm)', (t * 1000).toFixed(0), '250 mm minimum for approach']);
+  addTableRow(ws, r + 2, ['3', 'Slab thickness t (mm)', t * 1000, '250 mm minimum for approach']);
   addTableRow(ws, r + 3, ['4', 'Concrete grade / fck (MPa)', `${concGrade} / ${fck}`, 'IS 456 §5.1']);
   addTableRow(ws, r + 4, ['5', 'Steel grade / fy (MPa)', `${steelGrade} / ${fy}`, 'IS 456 §5.6']);
   addTableRow(ws, r + 5, ['6', 'Clear cover (mm)', '40', 'Aggressive — near fill water']);
@@ -289,13 +338,13 @@ export async function generateApproachSlabSheet(
   r += 1;
   addTableHeader(ws, r, ['#', 'Parameter', 'Value', 'Unit / Ref']);
   r += 1;
-  addTableRow(ws, r, ['1', 'Single wheel load (kN)', wheelLoad.toString(), 'IRC Class 70R wheel']);
-  addTableRow(ws, r + 1, ['2', 'Impact factor IF', IF.toFixed(2), '§205 short span L<10m']);
-  addTableRow(ws, r + 2, ['3', 'Factored wheel P (kN)', pWheel.toFixed(1), 'Service + impact']);
-  addTableRow(ws, r + 3, ['4', 'Contact patch a × b (m)', `${aPatch} × ${bPatch}`, 'Tyre on slab top']);
-  addTableRow(ws, r + 4, ['5', 'Dispersed b_eff / W_eff (m)', `${bEff.toFixed(3)} × ${WEff.toFixed(3)}`, '2·t·√3 through slab depth']);
-  addTableRow(ws, r + 5, ['6', 'BM_mid service (kN·m/m)', BMmid.toFixed(3), 'Per m run of slab']);
-  addTableRow(ws, r + 6, ['7', 'Mu ULS × 1.5 (kN·m/m)', Mu.toFixed(3), 'ULS factor IRC:112 §1.3']);
+  addTableRow(ws, r, ['1', 'Single wheel load (kN)', wheelLoad, 'IRC Class 70R wheel']);
+  addTableRow(ws, r + 1, ['2', 'Impact factor IF', IF, '§205 short span L<10m']);
+  addTableRow(ws, r + 2, ['3', 'Factored wheel P (kN)', { formula: `C${r}*C${r + 1}`, result: pWheel }, 'Service + impact']);
+  addTableRow(ws, r + 3, ['4', 'Contact patch length a (m)', aPatch, `Patch width ${bPatch} m`]);
+  addTableRow(ws, r + 4, ['5', 'Dispersed length b_eff (m)', { formula: `C${r + 3}+2*C${geometryRow + 2}/1000*SQRT(3)`, result: bEff }, '2·t·√3 through slab depth']);
+  addTableRow(ws, r + 5, ['6', 'BM_mid service (kN·m/m)', { formula: `C${r + 2}*(C${geometryRow}/2-C${r + 3}/2)/C${r + 4}`, result: BMmid }, 'Per m run of slab']);
+  addTableRow(ws, r + 6, ['7', 'Mu ULS × 1.5 (kN·m/m)', { formula: `1.5*C${r + 5}`, result: Mu }, 'ULS factor IRC:112 §1.3']);
   r += 8;
 
   styleHeader(ws, r, 'C — REINFORCEMENT (IS 456 §26.5.2)', 1, 4);

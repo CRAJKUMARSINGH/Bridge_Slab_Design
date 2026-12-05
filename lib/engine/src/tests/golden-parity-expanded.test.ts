@@ -13,12 +13,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { calculate, ENGINE_VERSION } from "../calculate.js";
-import { calcDesignUDL, calcMaximumMoment, calcMaximumShear } from "../functions/loads.js";
-import { calcBendingUtilisation, calcShearCheck } from "../functions/resistance.js";
+import { calcDesignUDL, calcMaximumMoment, calcMaximumShear } from "../loads/index.js";
+import { calcBendingUtilisation, calcShearCheck } from "../stability/resistance.js";
 import {
   calcLiveLoadDeflection, calcDeflectionLimit, calcDeflectionCheck,
   calcGoverningUtilisation, calcAdjustedGoverningUtilisation,
-} from "../functions/serviceability.js";
+} from "../stability/serviceability.js";
 import type { BridgeInputs } from "../types.js";
 
 // ── Golden snapshot data ──────────────────────────────────────────────────────

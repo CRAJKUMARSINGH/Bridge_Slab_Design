@@ -51,6 +51,8 @@ export const ProjectInputSchema = z.object({
   totalLength: finitePositive,
   bridgeLength: finitePositive.optional(),
   bridgeWidth: finitePositive.optional(),
+  kerbWidth: finitePositive.optional(),
+  edgeWidth: finiteNonNegative.optional(),
   skew: z.number().finite().optional(),
   deckSlabThickness: finitePositive.optional(),
   deckSoffitLevel: z.number().finite().optional(),

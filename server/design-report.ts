@@ -14,6 +14,7 @@ import { buildWorkbookSheetPreviews, buildSingleWorkbookSheetPreview, STABILITY_
 import type { WorkbookSheetPreview } from './workbook-sheets-preview';
 import { deckSlabThicknessOf } from '../bridge-excel-generator/input-contract';
 import { STABILITY_ACCEPTANCE } from '../bridge-excel-generator/design-engine';
+import { buildOutputReview } from '../bridge-excel-generator/output-review';
 import {
   generateAbutmentPressureSvg,
   generatePierStabilitySvg,
@@ -65,6 +66,18 @@ export async function generateHTMLDesignReport(input: EnhancedProjectInput): Pro
     generatePierStabilitySection(input),
     generateAbutmentSection(input),
     generateEstimationSection(input),
+    {
+      title: 'Project checks informed by archived designs',
+      sheetName: 'Tech Report',
+      columns: [
+        { header: 'Design area', width: '20%' },
+        { header: 'Current project evidence', width: '32%' },
+        { header: 'Engineering review item', width: '48%' },
+      ],
+      rows: buildOutputReview(input).map(({ topic, projectEvidence, reviewAction }) => ({
+        cells: [{ value: topic, bold: true }, { value: projectEvidence }, { value: reviewAction }],
+      })),
+    },
   ];
   const narrativeSectionHtml = generateEngineeringStorySection(input);
   const coverHtml = generateStrudsCoverHtml(input, bridgeType);

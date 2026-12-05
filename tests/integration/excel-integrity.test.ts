@@ -70,6 +70,10 @@ describe('Excel Workbook Integrity & Recalculation Structure', () => {
 
     const sheetNames = workbook.worksheets.map(w => w.name);
     assert.deepEqual(sheetNames, [...EXPECTED_SHEET_NAMES]);
+    const review = workbook.getWorksheet('Tech Report');
+    assert.equal(review?.getCell('A18').value, 'PROJECT CHECKS INFORMED BY ARCHIVED DESIGNS');
+    assert.match(String(review?.getCell('B20').value), /Manning discharge \d/);
+    assert.ok(review?.getColumn('C').values.some((value) => /Bedla reference/.test(String(value))));
 
     let emptySheets = 0;
     workbook.worksheets.forEach(ws => {

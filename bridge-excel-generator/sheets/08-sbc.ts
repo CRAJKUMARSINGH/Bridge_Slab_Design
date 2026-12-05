@@ -27,9 +27,12 @@ export async function generateSBCSheet(
   row = addCalcRow(ws, row, 'Angle of internal friction (φ)', input.phi, '°');
   row = addCalcRow(ws, row, 'Unit weight of soil (γ)', input.gamma, 'kN/m³');
   row = addCalcRow(ws, row, 'Foundation type', 'Spread footing', '');
+  const foundationRow = row;
   row = addCalcRow(ws, row, 'Foundation level', input.foundationLevel, 'm MSL');
   row = addCalcRow(ws, row, 'Bed level', input.bedLevel, 'm MSL');
-  addCalcRow(ws, row, 'Embedment below bed (screening)', input.bedLevel - input.foundationLevel, 'm');
+  addCalcRow(ws, row, 'Embedment below bed (screening)', {
+    formula: `D${foundationRow + 1}-D${foundationRow}`, result: input.bedLevel - input.foundationLevel,
+  }, 'm');
 
   console.log('✓ Sheet 8: SBC complete');
 }

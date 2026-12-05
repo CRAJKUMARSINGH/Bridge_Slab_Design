@@ -10,6 +10,7 @@ import ExcelJS from 'exceljs';
 import type { AbutmentDesignResult, EnhancedProjectInput, EstimationMeasurement, EstimationResult, MeasurementBasis, SteelDetails } from '../types';
 import { addTableHeader, addTableRow, setCellFormula, setColumnWidths, setCellValue } from '../utils';
 import { STABILITY_ACCEPTANCE } from '../design-engine';
+import { buildOutputReview } from '../output-review';
 import {
   ABUTMENT_BAND_LENGTH_M,
   ABUTMENT_FOOTING_EXTRA_WIDTH_M,
@@ -134,7 +135,7 @@ export async function generateTechReportSheet(
   input: EnhancedProjectInput,
 ): Promise<void> {
   const ws = workbook.addWorksheet('Tech Report');
-  setColumnWidths(ws, [5, 44, 18, 18]);
+  setColumnWidths(ws, [28, 48, 76, 18]);
   setCellValue(ws, 1, 1, 'TECHNICAL REPORT');
   ws.getCell(1, 1).font = { bold: true, size: 14 };
   const h = input.hydraulics;
@@ -157,6 +158,18 @@ export async function generateTechReportSheet(
   });
   setCellValue(ws, 16, 1, 'Draft/review status');
   setCellValue(ws, 16, 2, 'Engineering sign-off not obtained');
+  setCellValue(ws, 18, 1, 'PROJECT CHECKS INFORMED BY ARCHIVED DESIGNS');
+  ws.mergeCells('A18:C18');
+  ws.getCell('A18').font = { bold: true };
+  addTableHeader(ws, 19, ['Design area', 'Current project evidence', 'Engineering review item']);
+  buildOutputReview(input).forEach(({ topic, projectEvidence, reviewAction }, index) => {
+    const row = 20 + index;
+    addTableRow(ws, row, [topic, projectEvidence, reviewAction]);
+    ws.getRow(row).height = 44;
+    for (const column of [1, 2, 3]) {
+      ws.getCell(row, column).alignment = { wrapText: true, vertical: 'top' };
+    }
+  });
 }
 
 function estimateOrReview(input: EnhancedProjectInput): EstimationResult | undefined {

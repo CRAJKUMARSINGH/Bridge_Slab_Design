@@ -7,9 +7,9 @@
 
 import type { BridgeInputs, CalculationResult } from "./types.js";
 import { fingerprintInputs }        from "./fingerprint.js";
-import { calcDesignUDL, calcMaximumMoment, calcMaximumShear } from "./functions/loads.js";
-import { calcBendingStress, calcBendingUtilisation, calcShearStress, calcShearCheck } from "./functions/resistance.js";
-import { calcLiveLoadDeflection, calcDeflectionLimit, calcDeflectionCheck, calcGoverningUtilisation, calcAdjustedGoverningUtilisation } from "./functions/serviceability.js";
+import { calcDesignUDL, calcMaximumMoment, calcMaximumShear } from "./loads/index.js";
+import { calcBendingStress, calcBendingUtilisation, calcShearStress, calcShearCheck } from "./stability/resistance.js";
+import { calcLiveLoadDeflection, calcDeflectionLimit, calcDeflectionCheck, calcGoverningUtilisation, calcAdjustedGoverningUtilisation } from "./stability/serviceability.js";
 
 export const ENGINE_VERSION = "0.5.0";
 

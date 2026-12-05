@@ -6,9 +6,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { calculate, ENGINE_VERSION } from "../calculate.js";
-import { calcDesignUDL, calcMaximumMoment, calcMaximumShear } from "../functions/loads.js";
-import { calcBendingStress, calcBendingUtilisation } from "../functions/resistance.js";
-import { calcDeflectionLimit } from "../functions/serviceability.js";
+import { calcDesignUDL, calcMaximumMoment, calcMaximumShear } from "../loads/index.js";
+import { calcBendingStress, calcBendingUtilisation } from "../stability/resistance.js";
+import { calcDeflectionLimit } from "../stability/serviceability.js";
 import type { BridgeInputs } from "../types.js";
 
 const BASE: BridgeInputs = {

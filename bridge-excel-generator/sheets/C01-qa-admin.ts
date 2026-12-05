@@ -225,24 +225,25 @@ export async function generateServiceabilitySheet(
   r += 1;
   addTableHeader(ws, r, ['#', 'Parameter', 'Value', 'Ref']);
   r += 1;
-  addTableRow(ws, r, ['1', `Concrete ${input.concreteGrade} / fck (MPa)`, fck.toString(), '§5.1 / IRC:112 Table 5.1']);
+  const materialRow = r;
+  addTableRow(ws, r, ['1', `Concrete ${input.concreteGrade} / fck (MPa)`, fck, '§5.1 / IRC:112 Table 5.1']);
   addTableRow(ws, r + 1, ['2', `Steel ${input.steelGrade} / fy (MPa)`, input.fy.toString(), '§5.6 / IRC:112 Table 6.1']);
-  addTableRow(ws, r + 2, ['3', 'Short-term Ec = 5000√fck (MPa)', Ec.toFixed(0), 'IS 456 §5.1.2']);
-  addTableRow(ws, r + 3, ['4', 'Creep multiplier θ (28 days)', thetaCreep.toFixed(2), 'IRC:112 Table 7.2']);
-  addTableRow(ws, r + 4, ['5', 'Long term λ = 1 + θ', lambdaLong.toFixed(2), '§7.4.1 total deflection']);
+  addTableRow(ws, r + 2, ['3', 'Short-term Ec = 5000√fck (MPa)', { formula: `5000*SQRT(C${r})`, result: Ec }, 'IS 456 §5.1.2']);
+  addTableRow(ws, r + 3, ['4', 'Creep multiplier θ (28 days)', thetaCreep, 'IRC:112 Table 7.2']);
+  addTableRow(ws, r + 4, ['5', 'Long term λ = 1 + θ', { formula: `1+C${r + 3}`, result: lambdaLong }, '§7.4.1 total deflection']);
   r += 6;
 
   styleHeader(ws, r, 'B — DECK SLAB DEFLECTION (IRC:112 §7.4.2)', 1, 4);
   r += 1;
   addTableHeader(ws, r, ['#', 'Parameter', 'Value', 'Limit / Result']);
   r += 1;
-  addTableRow(ws, r, ['1', 'Span L (m)', Ldeck.toFixed(2), '']);
-  addTableRow(ws, r + 1, ['2', 'Slab t / d_eff (mm)', `${(tDeck*1000).toFixed(0)} / ${(dDeck*1000).toFixed(0)}`, '']);
-  addTableRow(ws, r + 2, ['3', 'Service UDL w (kN/m²)', wDeck.toString(), 'DL+LL on deck']);
-  addTableRow(ws, r + 3, ['4', 'Short-term δ_elastic (mm)', deltaShortMM.toFixed(2), '5/384 wL⁴ / (Ec·I_cr)']);
-  addTableRow(ws, r + 4, ['5', 'Long-term δ_long (mm)', deltaLongMM.toFixed(2), `δ_short × λ = ${lambdaLong.toFixed(1)}`]);
-  addTableRow(ws, r + 5, ['6', 'SLS Limit L/350 (mm)', deltaAllowMM.toFixed(2), 'IRC:112 §7.4.2(b)']);
-  addTableRow(ws, r + 6, ['7', 'Deflection OK?', deltaLongMM <= deltaAllowMM ? 'PASS (within)' : 'CHECK (exceeds)', `δ_actual ${deltaLongMM.toFixed(1)} vs limit ${deltaAllowMM.toFixed(1)}`]);
+  addTableRow(ws, r, ['1', 'Span L (m)', Ldeck, 'Project input']);
+  addTableRow(ws, r + 1, ['2', 'Slab thickness (mm)', tDeck * 1000, 'Project input']);
+  addTableRow(ws, r + 2, ['3', 'Service UDL w (kN/m²)', wDeck, 'Screening input']);
+  addTableRow(ws, r + 3, ['4', 'Short-term δ_elastic (mm)', { formula: `5/384*C${r + 2}*C${r}^4/(C${materialRow + 2}*0.6*(C${r + 1}/1000)^3/12)`, result: deltaShortMM }, '5/384 wL⁴ / (Ec·I_cr)']);
+  addTableRow(ws, r + 4, ['5', 'Long-term δ_long (mm)', { formula: `C${r + 3}*C${materialRow + 4}`, result: deltaLongMM }, 'Short-term deflection × creep multiplier']);
+  addTableRow(ws, r + 5, ['6', 'SLS Limit L/350 (mm)', { formula: `C${r}*1000/350`, result: deltaAllowMM }, 'IRC:112 §7.4.2(b)']);
+  addTableRow(ws, r + 6, ['7', 'Deflection OK?', { formula: `IF(C${r + 4}<=C${r + 5},"PASS (within)","CHECK (exceeds)")`, result: deltaLongMM <= deltaAllowMM ? 'PASS (within)' : 'CHECK (exceeds)' }, 'Serviceability screening']);
   addTableRow(ws, r + 7, ['8', 'L / d actual', LdActual.toFixed(2), `Allow ${LdAllow.toFixed(2)} (basic ${LdBasic}×k1=${k1}) ${LdActual <= LdAllow ? 'OK' : 'CHECK'}`]);
   r += 9;
 
